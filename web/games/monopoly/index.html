@@ -1,6 +1,18 @@
 <!doctype html>
 <html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>大富翁</title>
-<link rel='stylesheet' href='../shared.css'><link rel='stylesheet' href='monopoly.css'></head>
+<link rel='stylesheet' href='../shared.css'><link rel='stylesheet' href='monopoly.css'><link rel='stylesheet' href='../rules.css'>
+<style>
+  body { background: radial-gradient(ellipse at 30% 0%, #132742 0%, #0a1322 55%, #060b15 100%); }
+  header { background: rgba(10, 19, 34, 0.7); border-bottom-color: rgba(96, 165, 250, 0.15); }
+  canvas#board {
+    background: #070b14; border: 1px solid rgba(96, 165, 250, 0.25);
+    box-shadow: 0 0 0 1px rgba(245, 196, 81, 0.08), 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 40px rgba(59, 130, 246, 0.12);
+  }
+  aside.hud {
+    background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(96, 165, 250, 0.18); border-radius: 14px;
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); padding: 16px;
+  }
+</style></head>
 <body>
 <header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>连接中</span></header>
 <div class='wrap'>
@@ -26,4 +38,5 @@
 </div>
 <script src='../../sdk.js'></script>
 <script src='monopoly.js'></script>
+<script src='../rules.js'></script>
 </body></html>

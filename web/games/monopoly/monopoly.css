@@ -1,16 +1,19 @@
+/* 大富翁侧栏：深色玻璃卡片、骰子盒、玩家卡与日志。 */
 .hud { font-size: 13px; }
-.turn { font-weight: 600; }
-.dice-row { display: flex; align-items: center; gap: 12px; }
-.dice { font-size: 40px; line-height: 1; min-width: 46px; text-align: center; color: #e4e4e7; }
-.btn-primary { border-color: #f59e0b; color: #f59e0b; }
+.hud > div { color: #cbd5e1; }
+.turn { font-weight: 700; font-size: 15px; color: #f8fafc; letter-spacing: 0.02em; }
+.dice-row { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 12px; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(96, 165, 250, 0.22); }
+.dice { font-size: 34px; line-height: 1; min-width: 96px; text-align: center; color: #f8fafc; text-shadow: 0 0 12px rgba(245, 196, 81, 0.35); letter-spacing: 4px; }
+.dice.rolling { color: #f5c451; }
+.btn-primary { border-color: #f5c451; color: #f5c451; background: linear-gradient(rgba(245, 196, 81, 0.18), rgba(245, 196, 81, 0.04)); }
 .btn:disabled, select:disabled { opacity: 0.4; cursor: not-allowed; }
 .players { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.players li { border: 1px solid #27272a; border-radius: 4px; padding: 6px 8px; color: #a1a1aa; }
-.players li.active { border-color: #f59e0b; color: #f4f4f5; }
+.players li { border: 1px solid rgba(148, 163, 184, 0.22); border-left-width: 4px; border-radius: 10px; padding: 8px 10px; color: #94a3b8; background: rgba(15, 23, 42, 0.6); transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.players li.active { border-color: #f5c451; color: #f8fafc; box-shadow: 0 0 14px rgba(245, 196, 81, 0.18); }
 .players li.out { text-decoration: line-through; opacity: 0.5; }
-.players .row { display: flex; justify-content: space-between; gap: 8px; }
-.swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.players .row { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+.swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; box-shadow: 0 0 8px currentColor; }
 .actions-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .build-row { display: flex; gap: 6px; }
-.build-row select { flex: 1; background: #18181b; color: #e4e4e7; border: 1px solid #27272a; border-radius: 4px; padding: 6px; font: inherit; }
-.log { color: #71717a; font-size: 12px; max-height: 180px; overflow-y: auto; white-space: pre-line; }
+.build-row select { flex: 1; background: #0f172a; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 8px; padding: 6px; font: inherit; }
+.log { color: #94a3b8; font-size: 12px; max-height: 200px; overflow-y: auto; white-space: pre-line; padding: 8px 10px; border-radius: 10px; background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(148, 163, 184, 0.15); }

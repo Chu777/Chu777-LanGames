@@ -380,56 +380,235 @@
     });
   }
 
-  function drawBoard(st) {
-    ctx.fillStyle = '#0b1120';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    TILES.forEach((t) => {
-      const [gx, gy] = tileXY(t.i);
-      const x = gx * CELL;
-      const y = gy * CELL;
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x + 1.5, y + 1.5, CELL - 3, CELL - 3);
-      if (t.kind === 'P') {
-        ctx.fillStyle = GROUP_HEX[t.group];
-        ctx.fillRect(x + 1, y + 1, CELL - 2, 12);
-      }
-      ctx.fillStyle = '#e4e4e7';
-      ctx.font = '11px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      wrap(t.name, x + CELL / 2, y + (t.kind === 'P' ? 16 : 6), CELL - 6, 13);
-      if (t.price) {
-        ctx.fillStyle = '#a1a1aa';
-        ctx.font = '10px sans-serif';
-        ctx.fillText('$' + t.price, x + CELL / 2, y + CELL - 13);
-      }
-      if (st && st.owner[t.i] >= 0) {
-        ctx.fillStyle = PCOL[st.owner[t.i]];
-        ctx.fillRect(x + CELL - 14, y + 3, 10, 6);
-      }
-      if (st && st.houses[t.i] > 0) {
-        ctx.fillStyle = '#10b981';
-        for (let h = 0; h < st.houses[t.i]; h++) ctx.fillRect(x + 4 + h * 9, y + CELL - 6, 7, 4);
-      }
-    });
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(CELL, CELL, CELL * 9, CELL * 9);
-    ctx.fillStyle = '#e4e4e7';
-    ctx.font = '600 26px "Noto Sans SC", "PingFang SC", sans-serif';
+  // ---------- 绘制：蓝图风格棋盘 ----------
+
+  // 颜色混合：t > 0 向白色提亮，t < 0 向黑色压暗
+  function mixHex(hex, t) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const target = t < 0 ? 0 : 255, p = Math.abs(t);
+    const m = (v) => Math.round(v + (target - v) * p);
+    return 'rgb(' + m(r) + ',' + m(g) + ',' + m(b) + ')';
+  }
+
+  function rrect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawBlueprintGrid() {
+    ctx.strokeStyle = 'rgba(96,165,250,0.06)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= 11; i++) {
+      ctx.moveTo(i * CELL + 0.5, 0); ctx.lineTo(i * CELL + 0.5, canvas.height);
+      ctx.moveTo(0, i * CELL + 0.5); ctx.lineTo(canvas.width, i * CELL + 0.5);
+    }
+    ctx.stroke();
+  }
+
+  // 角落格：起点（箭头）、监狱（栅栏）、免费停车场（P）、入狱（红色警示徽章）
+  function drawCorner(t, x, y) {
+    const cx = x + CELL / 2, cy = y + CELL / 2;
+    const s = CELL;
+    ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('大富翁', CELL * 5.5, CELL * 3.2);
-    ctx.font = '13px "Noto Sans SC", "PingFang SC", sans-serif';
-    ctx.fillStyle = '#71717a';
-    ctx.fillText('2 至 4 人游戏', CELL * 5.5, CELL * 3.8);
-    if (rollingFaces) {
-      ctx.font = '48px sans-serif';
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillText(FACES[rollingFaces[0]] + ' ' + FACES[rollingFaces[1]], CELL * 5.5, CELL * 5.6);
+    if (t.name === '起点') {
+      const g = ctx.createLinearGradient(x, y, x + s, y + s);
+      g.addColorStop(0, '#1e3a5f'); g.addColorStop(1, '#0f2238');
+      ctx.fillStyle = g; ctx.fillRect(x + 1, y + 1, s - 2, s - 2);
+      ctx.fillStyle = '#f5c451';
+      ctx.beginPath();
+      ctx.moveTo(cx, y + 12); ctx.lineTo(x + s - 12, cy + 4); ctx.lineTo(cx + 6, cy + 4);
+      ctx.lineTo(cx + 6, y + s - 14); ctx.lineTo(cx - 6, y + s - 14); ctx.lineTo(cx - 6, cy + 4);
+      ctx.lineTo(x + 12, cy + 4); ctx.closePath(); ctx.fill();
+      ctx.font = 'bold 11px Noto Sans SC, sans-serif';
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText('起点', cx, y + 9);
+      ctx.fillText('+$200', cx, y + s - 9);
+    } else if (t.name === '监狱') {
+      ctx.fillStyle = '#1a2233'; ctx.fillRect(x + 1, y + 1, s - 2, s - 2);
+      ctx.fillStyle = 'rgba(148,163,184,0.12)';
+      ctx.fillRect(x + 8, y + 8, s - 16, s - 16);
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 3;
+      for (let k = 0; k < 5; k++) {
+        const bx = x + 14 + k * 8;
+        ctx.beginPath(); ctx.moveTo(bx, y + 16); ctx.lineTo(bx, y + s - 22); ctx.stroke();
+      }
+      ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(x + 10, y + 16); ctx.lineTo(x + s - 10, y + 16); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x + 10, y + s - 22); ctx.lineTo(x + s - 10, y + s - 22); ctx.stroke();
+      ctx.font = 'bold 11px Noto Sans SC, sans-serif';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText('监狱', cx, y + s - 9);
+    } else if (t.name === '免费停车场') {
+      ctx.fillStyle = '#0f2a22'; ctx.fillRect(x + 1, y + 1, s - 2, s - 2);
+      ctx.beginPath(); ctx.arc(cx, cy - 4, 17, 0, Math.PI * 2);
+      ctx.fillStyle = '#10b981'; ctx.fill();
+      ctx.fillStyle = '#022c22';
+      ctx.font = 'bold 22px sans-serif';
+      ctx.fillText('P', cx, cy - 3);
+      ctx.font = 'bold 11px Noto Sans SC, sans-serif';
+      ctx.fillStyle = '#6ee7b7';
+      ctx.fillText('免费停车', cx, y + s - 9);
+    } else if (t.name === '入狱') {
+      ctx.fillStyle = '#2a0f14'; ctx.fillRect(x + 1, y + 1, s - 2, s - 2);
+      ctx.save();
+      ctx.shadowColor = 'rgba(239,68,68,0.9)'; ctx.shadowBlur = 14;
+      ctx.fillStyle = '#ef4444';
+      rrect(cx - 22, cy - 16, 44, 26, 8); ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 13px Noto Sans SC, sans-serif';
+      ctx.fillText('入狱', cx, cy - 3);
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = 'bold 11px Noto Sans SC, sans-serif';
+      ctx.fillText('去监狱', cx, y + s - 9);
     }
+    ctx.restore();
+  }
+
+  function drawIconTile(t, x, y) {
+    const cx = x + CELL / 2;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (t.kind === 'R') {
+      ctx.fillStyle = '#64748b';
+      rrect(cx - 12, y + 20, 24, 16, 3); ctx.fill();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(cx - 8, y + 24, 16, 4);
+    } else if (t.kind === 'U') {
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, y + 28, 9, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx, y + 19); ctx.lineTo(cx, y + 37); ctx.stroke();
+    } else if (t.kind === 'C') {
+      const chance = t.deck === 'chance';
+      ctx.fillStyle = chance ? '#f59e0b' : '#38bdf8';
+      ctx.beginPath(); ctx.arc(cx, y + 28, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#0b1220';
+      ctx.font = 'bold 14px Noto Sans SC, sans-serif';
+      ctx.fillText(chance ? '?' : '宝', cx, y + 29);
+    } else if (t.kind === 'T') {
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = 'bold 12px Noto Sans SC, sans-serif';
+      ctx.fillText('税', cx, y + 28);
+    }
+    ctx.restore();
+  }
+
+  function drawBoard(st) {
+    const bg = ctx.createRadialGradient(canvas.width / 2, canvas.height / 2, 60, canvas.width / 2, canvas.height / 2, canvas.width * 0.7);
+    bg.addColorStop(0, '#0d1a2e'); bg.addColorStop(1, '#050912');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    drawBlueprintGrid();
+
+    TILES.forEach((t) => {
+      const [gx, gy] = tileXY(t.i);
+      const x = gx * CELL, y = gy * CELL;
+      const corner = t.kind === 'S';
+      const g = ctx.createLinearGradient(x, y, x, y + CELL);
+      g.addColorStop(0, corner ? '#16243a' : '#132038');
+      g.addColorStop(1, '#0b1628');
+      ctx.fillStyle = g;
+      ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+      ctx.strokeStyle = 'rgba(96,165,250,0.28)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 1.5, y + 1.5, CELL - 3, CELL - 3);
+
+      if (corner) {
+        drawCorner(t, x, y);
+        return;
+      }
+      if (t.kind === 'P') {
+        const band = GROUP_HEX[t.group];
+        const bg2 = ctx.createLinearGradient(x, y + 1, x, y + 18);
+        bg2.addColorStop(0, mixHex(band, 0.2)); bg2.addColorStop(1, band);
+        ctx.fillStyle = bg2;
+        ctx.fillRect(x + 1, y + 1, CELL - 2, 16);
+      }
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '11px Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      wrap(t.name, x + CELL / 2, y + (t.kind === 'P' ? 21 : 6), CELL - 8, 13);
+      if (t.kind === 'P' || t.kind === 'R' || t.kind === 'U') {
+        ctx.fillStyle = '#fcd34d';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.fillText('$' + t.price, x + CELL / 2, y + CELL - 13);
+      }
+      if (t.kind !== 'P') drawIconTile(t, x, y);
+
+      if (st && st.owner[t.i] >= 0) {
+        ctx.fillStyle = PCOL[st.owner[t.i]];
+        ctx.shadowColor = PCOL[st.owner[t.i]];
+        ctx.shadowBlur = 6;
+        rrect(x + CELL - 16, y + CELL - 9, 12, 7, 2); ctx.fill();
+        ctx.shadowBlur = 0;
+      }
+      if (st && st.houses[t.i] > 0) {
+        ctx.fillStyle = '#34d399';
+        for (let h = 0; h < st.houses[t.i]; h++) rrect(x + 4 + h * 9, y + CELL - 6, 7, 4, 1), ctx.fill();
+      }
+    });
+
+    // 中央区域：标题与骰子盒
+    const cx0 = CELL, cy0 = CELL, cw = CELL * 9, ch = CELL * 9;
+    const cg = ctx.createLinearGradient(cx0, cy0, cx0 + cw, cy0 + ch);
+    cg.addColorStop(0, '#0f1f36'); cg.addColorStop(1, '#081426');
+    ctx.fillStyle = cg;
+    ctx.fillRect(cx0, cy0, cw, ch);
+    ctx.strokeStyle = 'rgba(245,196,81,0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(cx0 + 0.5, cy0 + 0.5, cw - 1, ch - 1);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(245,196,81,0.5)'; ctx.shadowBlur = 16;
+    ctx.fillStyle = '#fde68a';
+    ctx.font = 'bold 34px Noto Sans SC, PingFang SC, sans-serif';
+    ctx.fillText('大富翁', CELL * 5.5, CELL * 3.3);
+    ctx.restore();
+    ctx.font = '13px Noto Sans SC, PingFang SC, sans-serif';
+    ctx.fillStyle = '#7dd3fc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('2 至 4 人 · 买地 · 建房 · 破产即出局', CELL * 5.5, CELL * 3.95);
+
+    const d = rollingFaces ? rollingFaces : (st ? st.dice : [0, 0]);
+    drawDie(CELL * 4.1, CELL * 4.7, CELL * 1.05, d[0]);
+    drawDie(CELL * 5.85, CELL * 4.7, CELL * 1.05, d[1]);
+  }
+
+  // 立体骰子：圆角白色骰面与黑色圆点，空值显示短横线
+  function drawDie(x, y, s, v) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 4;
+    const g = ctx.createLinearGradient(x, y, x, y + s);
+    g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#d6dde8');
+    ctx.fillStyle = g;
+    rrect(x, y, s, s, s * 0.2); ctx.fill();
+    ctx.restore();
+    if (!v) {
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(x + s * 0.3, y + s / 2 - 2, s * 0.4, 4);
+      return;
+    }
+    const pips = {
+      1: [[0.5, 0.5]], 2: [[0.28, 0.28], [0.72, 0.72]], 3: [[0.28, 0.28], [0.5, 0.5], [0.72, 0.72]],
+      4: [[0.28, 0.28], [0.72, 0.28], [0.28, 0.72], [0.72, 0.72]],
+      5: [[0.28, 0.28], [0.72, 0.28], [0.5, 0.5], [0.28, 0.72], [0.72, 0.72]],
+      6: [[0.28, 0.25], [0.72, 0.25], [0.28, 0.5], [0.72, 0.5], [0.28, 0.75], [0.72, 0.75]],
+    }[v];
+    ctx.fillStyle = '#111827';
+    pips.forEach(([px, py]) => { ctx.beginPath(); ctx.arc(x + s * px, y + s * py, s * 0.09, 0, Math.PI * 2); ctx.fill(); });
   }
 
   function wrap(text, cx, y, maxW, lh) {
@@ -449,20 +628,43 @@
     if (row < 2) ctx.fillText(line, cx, y + row * lh);
   }
 
+  // 棋子：立体棋子造型（底座椭圆阴影 + 身体 + 圆形头部 + 白色描边）
+  function drawPawn(cx, cy, color, active) {
+    const s = CELL * 0.2;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath(); ctx.ellipse(cx, cy + s * 1.05, s * 1.0, s * 0.35, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = color; ctx.shadowBlur = active ? 16 : 8;
+    const body = ctx.createLinearGradient(cx - s, cy, cx + s, cy);
+    body.addColorStop(0, mixHex(color, -0.35)); body.addColorStop(0.5, color); body.addColorStop(1, mixHex(color, -0.2));
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.moveTo(cx - s * 0.95, cy + s * 0.9);
+    ctx.quadraticCurveTo(cx, cy - s * 0.1, cx - s * 0.5, cy - s * 0.25);
+    ctx.lineTo(cx + s * 0.5, cy - s * 0.25);
+    ctx.quadraticCurveTo(cx, cy - s * 0.1, cx + s * 0.95, cy + s * 0.9);
+    ctx.closePath(); ctx.fill();
+    ctx.shadowBlur = 0;
+    const head = ctx.createRadialGradient(cx - s * 0.3, cy - s * 0.85, s * 0.1, cx, cy - s * 0.6, s * 0.7);
+    head.addColorStop(0, mixHex(color, 0.6)); head.addColorStop(0.6, color); head.addColorStop(1, mixHex(color, -0.4));
+    ctx.fillStyle = head;
+    ctx.beginPath(); ctx.arc(cx, cy - s * 0.6, s * 0.62, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = active ? '#fde68a' : 'rgba(255,255,255,0.85)';
+    ctx.beginPath(); ctx.arc(cx, cy - s * 0.6, s * 0.62, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(cx - s * 0.22, cy - s * 0.82, s * 0.18, s * 0.1, -0.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.fill();
+    ctx.restore();
+  }
+
   function drawTokens() {
     if (!shown || !state) return;
     state.players.forEach((p, k) => {
       if (p.bankrupt) return;
       const [gx, gy] = tileXY(shown[k]);
       const cx = gx * CELL + CELL / 2 + OFF[k][0] * 0.6;
-      const cy = gy * CELL + CELL / 2 + OFF[k][1] * 0.6 + 4;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 8, 0, Math.PI * 2);
-      ctx.fillStyle = PCOL[k];
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#0b1120';
-      ctx.stroke();
+      const cy = gy * CELL + CELL / 2 + OFF[k][1] * 0.6 + 6;
+      drawPawn(cx, cy, PCOL[k], state.turn === k && state.stage !== 'over');
     });
   }
 
@@ -488,6 +690,7 @@
     $('dice').textContent = rollingFaces
       ? FACES[rollingFaces[0]] + ' ' + FACES[rollingFaces[1]]
       : st ? face(st.dice[0]) + ' ' + face(st.dice[1]) : '-';
+    $('dice').classList.toggle('rolling', !!rollingFaces);
     $('roll').disabled = !(m && stage === 'roll');
     $('buy').disabled = !(m && stage === 'buy' && cur(st).cash >= TILES[cur(st).pos].price);
     $('pass').disabled = !(m && stage === 'buy');
@@ -507,6 +710,7 @@
     if (st) {
       st.players.forEach((p, k) => {
         const li = document.createElement('li');
+        li.style.borderLeftColor = PCOL[k];
         if (k === st.turn && stage !== 'over') li.className = 'active';
         if (p.bankrupt) li.className = 'out';
         const head = document.createElement('div');
@@ -515,9 +719,11 @@
         const sw = document.createElement('span');
         sw.className = 'swatch';
         sw.style.background = PCOL[k];
+        sw.style.color = PCOL[k];
         name.append(sw, document.createTextNode(p.name + (members[k] && members[k].id === me ? '（你）' : '')));
         const cash = document.createElement('span');
         cash.textContent = '$' + p.cash;
+        cash.style.color = '#fcd34d';
         head.append(name, cash);
         const sub = document.createElement('div');
         sub.className = 'muted';
