@@ -5,6 +5,11 @@
   const savedName = localStorage.getItem('lobby.name') || '';
   nameInput.value = savedName;
 
+  const GAME_HINTS = {
+    ludo: 'Aeroplane Chess: 2 to 4 players. Roll a 6 to take off, jump on same-color pads, crash rivals back to the hangar.',
+    monopoly: 'Monopoly: 2 to 4 players. Buy, build houses, collect rent, and bankrupt rivals to win.',
+  };
+
   const bus = new GameBus({ name: savedName });
   let games = {};
   let maxByGame = {};
@@ -65,14 +70,19 @@
     sel.value = String(cap);
   }
 
+  function updateHint() {
+    $('game-hint').textContent = GAME_HINTS[$('game').value] || '';
+  }
+
   function fillCreateForm() {
     const sel = $('game');
     sel.textContent = '';
     Object.entries(games).forEach(([id, label]) => sel.append(new Option(label, id)));
     updateMax();
+    updateHint();
   }
 
-  $('game').addEventListener('change', updateMax);
+  $('game').addEventListener('change', () => { updateMax(); updateHint(); });
   $('open-create').addEventListener('click', () => {
     $('modal').hidden = false;
     $('room-name').focus();
