@@ -6,7 +6,7 @@
     waiting: '等待开局', drawing: '摸牌中', discarding: '出牌中', claiming: '等待吃碰杠', finished: '本局结束',
   };
   const SEAT_TEXT = ['东', '南', '西', '北'];
-  const SEAT_NAME = ['东（你）', '南家', '西家', '北家'];
+  const SEAT_LABEL = ['东家（你）', '南家', '西家', '北家'];
   const SERIF = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
   const state = { phase: 'waiting', wall: [], turn: 0, discards: [], hands: [[], [], [], []] };
   const canvas = document.getElementById('board');
@@ -112,7 +112,7 @@
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
       ctx.fillStyle = active ? '#fde68a' : '#d6d3d1';
-      ctx.fillText(SEAT_TEXT[i] + ' · ' + SEAT_NAME[i].slice(2), x + 12, y + h / 2);
+      ctx.fillText(SEAT_LABEL[i], x + 12, y + h / 2);
       ctx.textAlign = 'right';
       ctx.font = '12px ' + SERIF;
       ctx.fillStyle = '#a8a29e';
