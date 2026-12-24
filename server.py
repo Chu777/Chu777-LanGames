@@ -36,9 +36,15 @@ GAMES = {
     'ludo': '飞行棋',
     'monopoly': '大富翁',
 }
+# Inclusive player-count range per game. A room's capacity must fall inside it.
+GAME_MIN_PLAYERS = {
+    'chess': 2, 'gomoku': 2, 'doudizhu': 3, 'guandan': 4,
+    'mahjong': 4, 'tractor': 4, 'snake': 1, 'tetris': 1,
+    'ludo': 2, 'monopoly': 2,
+}
 GAME_MAX_PLAYERS = {
     'chess': 2, 'gomoku': 2, 'doudizhu': 3, 'guandan': 4,
-    'mahjong': 4, 'tractor': 4, 'snake': 8, 'tetris': 8,
+    'mahjong': 4, 'tractor': 4, 'snake': 4, 'tetris': 4,
     'ludo': 4, 'monopoly': 4,
 }
 
@@ -108,6 +114,7 @@ def public_room(room):
         'name': room['name'],
         'game': room['game'],
         'game_name': GAMES[room['game']],
+        'min_players': GAME_MIN_PLAYERS[room['game']],
         'max_players': room['max_players'],
         'count': len(room['members']),
         'host': room['host'],
@@ -154,7 +161,8 @@ async def dispatch(conn, msg):
         if name:
             conn.name = name
         await conn.send_json({'type': 'welcome', 'id': conn.id, 'name': conn.name,
-                              'games': GAMES, 'max_players': GAME_MAX_PLAYERS})
+                              'games': GAMES, 'min_players': GAME_MIN_PLAYERS,
+                              'max_players': GAME_MAX_PLAYERS})
         await conn.send_json({'type': 'rooms', 'rooms': [public_room(r) for r in ROOMS.values()]})
     elif kind == 'list_rooms':
         await conn.send_json({'type': 'rooms', 'rooms': [public_room(r) for r in ROOMS.values()]})
@@ -162,11 +170,13 @@ async def dispatch(conn, msg):
         game = msg.get('game')
         if game not in GAMES:
             return await send_error(conn, 'unknown game')
-        cap = GAME_MAX_PLAYERS[game]
+        low, high = GAME_MIN_PLAYERS[game], GAME_MAX_PLAYERS[game]
         try:
-            max_players = max(2, min(cap, int(msg.get('max_players') or cap)))
+            requested = int(msg.get('max_players') or high)
         except (TypeError, ValueError):
-            max_players = cap
+            requested = high
+        # Clamp the requested capacity into the game's legal range.
+        max_players = max(low, min(high, requested))
         await leave_current_room(conn)
         name = str(msg.get('name') or '').strip()[:40] or ('%s table' % conn.name)
         room = {
