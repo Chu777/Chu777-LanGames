@@ -127,20 +127,27 @@
     mySide = idx === 0 ? 1 : idx === 1 ? 2 : null;
   }
 
+  // 棋盘：暖木纹底色 + 暗角，突出中心区域；网格线细而清晰。
   function drawBoard() {
     const g = ctx.createLinearGradient(0, 0, SIZE, SIZE);
-    g.addColorStop(0, '#e9bf7e');
-    g.addColorStop(0.5, '#d9a663');
-    g.addColorStop(1, '#c48c4c');
+    g.addColorStop(0, '#e6b97a');
+    g.addColorStop(0.5, '#d4a061');
+    g.addColorStop(1, '#b97f42');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, SIZE, SIZE);
 
-    ctx.strokeStyle = '#4a2f14';
+    const vignette = ctx.createRadialGradient(SIZE / 2, SIZE / 2, SIZE * 0.25, SIZE / 2, SIZE / 2, SIZE * 0.75);
+    vignette.addColorStop(0, 'rgba(0,0,0,0)');
+    vignette.addColorStop(1, 'rgba(40,20,5,0.28)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, SIZE, SIZE);
+
+    ctx.strokeStyle = 'rgba(74,47,20,0.85)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let i = 0; i < N; i++) {
-      const [x0, y0] = xy(i, 0);
-      const [x1, y1] = xy(0, i);
+      const [x0] = xy(i, 0);
+      const [, y1] = xy(0, i);
       ctx.moveTo(x0, PAD);
       ctx.lineTo(x0, PAD + (N - 1) * CELL);
       ctx.moveTo(PAD, y1);
@@ -148,8 +155,8 @@
     }
     ctx.stroke();
 
-    ctx.fillStyle = '#4a2f14';
-    ctx.font = '12px sans-serif';
+    ctx.fillStyle = 'rgba(74,47,20,0.8)';
+    ctx.font = '12px Inter, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let i = 0; i < N; i++) {
@@ -165,16 +172,18 @@
       const [cx, cy] = xy(x, y);
       ctx.beginPath();
       ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#4a2f14';
       ctx.fill();
     });
   }
 
+  // 立体棋子：投影 + 径向渐变 + 高光
   function drawStone(x, y, p) {
     const [cx, cy] = xy(x, y);
     const r = CELL * 0.44;
     ctx.save();
-    ctx.shadowColor = 'rgba(40,20,0,0.45)';
-    ctx.shadowBlur = 6;
+    ctx.shadowColor = 'rgba(40,20,0,0.5)';
+    ctx.shadowBlur = 7;
     ctx.shadowOffsetX = 2;
     ctx.shadowOffsetY = 3;
     ctx.beginPath();
@@ -227,22 +236,32 @@
     moves.forEach(([x, y, p]) => drawStone(x, y, p));
     const last = lastMove();
     if (last && !winner) {
+      // 最近一步：红色目标环，便于一眼看出刚落的子
       const [cx, cy] = xy(last[0], last[1]);
+      ctx.save();
       ctx.beginPath();
-      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
-      ctx.fillStyle = '#e11d48';
-      ctx.fill();
+      ctx.arc(cx, cy, CELL * 0.22, 0, Math.PI * 2);
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = 'rgba(244,63,94,0.7)';
+      ctx.shadowBlur = 6;
+      ctx.stroke();
+      ctx.restore();
     }
     if (winLine) {
       const a = xy(winLine[0][0], winLine[0][1]);
       const b = xy(winLine[winLine.length - 1][0], winLine[winLine.length - 1][1]);
+      ctx.save();
       ctx.strokeStyle = 'rgba(245,158,11,0.9)';
+      ctx.shadowColor = 'rgba(245,158,11,0.7)';
+      ctx.shadowBlur = 10;
       ctx.lineWidth = 4;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(a[0], a[1]);
       ctx.lineTo(b[0], b[1]);
       ctx.stroke();
+      ctx.restore();
     }
     updatePanel();
   }
@@ -327,7 +346,7 @@
     reset();
     render();
   });
-  bus.on('error', (m) => { toast(ERRORS[m.message] || m.message); });
+  bus.on('error', (m) => { toast(ERRORS[m.message] || '操作失败，请稍后重试'); });
   bus.on('relay', (m) => {
     const d = m.data || {};
     switch (d.kind) {

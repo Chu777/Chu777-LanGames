@@ -5,6 +5,7 @@
   const canvas = $('board');
   const ctx = canvas.getContext('2d');
   const CELL = 60, PAD = 30, RIVER_Y = 4.5;
+  const COL_LABELS = '九八七六五四三二一';
   const LABEL = {
     r: { k: '帥', a: '仕', e: '相', h: '傌', r: '俥', c: '炮', p: '兵' },
     b: { k: '將', a: '士', e: '象', h: '馬', r: '車', c: '砲', p: '卒' },
@@ -15,6 +16,7 @@
     'stalemate (counts as loss in xiangqi)': '困毙，依象棋规则判负',
     '认输': '认输',
   };
+  const PIECE_FONT = 'bold 26px "Noto Serif SC", STSong, SimSun, serif';
 
   const bus = GameBus.fromLocation('chess');
   const fresh = () => ({ board: Xiangqi.initial(), turn: 'r', check: false, winner: null, reason: null });
@@ -26,6 +28,7 @@
   let mySide = null;
   let selected = null;
   let legal = [];
+  let lastMove = null;    // 最近一步的 { from, to }，用于高亮
   let undoAsked = null;   // 我发出的悔棋请求（记录请求时的步数）
   let undoFrom = null;    // 对方发来的悔棋请求（步数）
   let roomName = '';
@@ -35,8 +38,26 @@
   const px = (x) => PAD + x * CELL;
   const py = (y) => PAD + y * CELL;
 
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+    g.addColorStop(0, '#27272b');
+    g.addColorStop(1, '#141417');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // 棋盘底面：深色石板与暖木色的过渡
+    const b = ctx.createLinearGradient(px(0), py(0), px(8), py(9));
+    b.addColorStop(0, '#2b2a2e');
+    b.addColorStop(1, '#1d1c20');
+    ctx.fillStyle = b;
+    ctx.fillRect(px(0) - 14, py(0) - 14, px(8) - px(0) + 28, py(9) - py(0) + 28);
+    ctx.strokeStyle = '#3f3f46';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px(0) - 14.5, py(0) - 14.5, px(8) - px(0) + 29, py(9) - py(0) + 29);
+  }
+
   function drawGrid() {
-    ctx.strokeStyle = '#52525b'; ctx.lineWidth = 1;
+    ctx.strokeStyle = '#71717a';
+    ctx.lineWidth = 1;
     for (let y = 0; y < 10; y++) { ctx.beginPath(); ctx.moveTo(px(0), py(y)); ctx.lineTo(px(8), py(y)); ctx.stroke(); }
     for (let x = 0; x < 9; x++) {
       ctx.beginPath();
@@ -44,36 +65,93 @@
       else { ctx.moveTo(px(x), py(0)); ctx.lineTo(px(x), py(4)); ctx.moveTo(px(x), py(5)); ctx.lineTo(px(x), py(9)); }
       ctx.stroke();
     }
+    // 九宫斜线
     ctx.beginPath(); ctx.moveTo(px(3), py(0)); ctx.lineTo(px(5), py(2)); ctx.moveTo(px(5), py(0)); ctx.lineTo(px(3), py(2)); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(px(3), py(7)); ctx.lineTo(px(5), py(9)); ctx.moveTo(px(5), py(7)); ctx.lineTo(px(3), py(9)); ctx.stroke();
-    ctx.fillStyle = '#71717a'; ctx.font = '22px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    // 楚河汉界
+    ctx.fillStyle = '#a1a1aa';
+    ctx.font = '22px "Noto Serif SC", STSong, SimSun, serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('楚 河', px(2), py(RIVER_Y));
     ctx.fillText('漢 界', px(6), py(RIVER_Y));
   }
 
+  // 棋盘边缘的列坐标（红方视角：左侧为九路）
+  function drawCoordinates() {
+    ctx.fillStyle = '#a1a1aa';
+    ctx.font = '13px Inter, -apple-system, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let x = 0; x < 9; x++) {
+      const label = COL_LABELS[x];
+      ctx.fillText(label, px(x), py(-0.62));
+      ctx.fillText(label, px(x), py(9.62));
+    }
+  }
+
+  function drawLastMove() {
+    if (!lastMove) return;
+    [lastMove.from, lastMove.to].forEach(([x, y]) => {
+      const s = CELL * 0.86;
+      ctx.save();
+      ctx.shadowColor = 'rgba(245,158,11,0.55)';
+      ctx.shadowBlur = 10;
+      ctx.strokeStyle = 'rgba(245,158,11,0.75)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(px(x) - s / 2, py(y) - s / 2, s, s);
+      ctx.restore();
+    });
+  }
+
   function drawPiece(x, y, p, highlight) {
     const r = CELL * 0.42;
-    ctx.beginPath(); ctx.arc(px(x), py(y), r, 0, Math.PI * 2);
-    ctx.fillStyle = '#27272a'; ctx.fill();
+    const cx = px(x), cy = py(y);
+    const red = p.s === 'r';
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 3;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = red ? '#f5efe2' : '#2e2e33';
+    ctx.fill();
+    ctx.restore();
+
+    // 立体感：径向渐变
+    const g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
+    if (red) { g.addColorStop(0, '#fffaf0'); g.addColorStop(1, '#d9cfbb'); }
+    else { g.addColorStop(0, '#4b4b53'); g.addColorStop(1, '#18181b'); }
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = g; ctx.fill();
+
+    // 外圈
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.lineWidth = highlight ? 2.5 : 1.5;
-    ctx.strokeStyle = highlight ? '#f59e0b' : (p.s === 'r' ? '#ef4444' : '#e4e4e7');
-    ctx.stroke();
-    ctx.beginPath(); ctx.arc(px(x), py(y), r - 4, 0, Math.PI * 2);
-    ctx.strokeStyle = p.s === 'r' ? '#b91c1c' : '#71717a'; ctx.lineWidth = 1; ctx.stroke();
-    ctx.fillStyle = p.s === 'r' ? '#f87171' : '#e4e4e7';
-    ctx.font = 'bold 26px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(LABEL[p.s][p.t], px(x), py(y) + 1);
+    ctx.strokeStyle = highlight ? '#f59e0b' : (red ? '#b91c1c' : '#a1a1aa');
+    if (highlight) { ctx.save(); ctx.shadowColor = 'rgba(245,158,11,0.8)'; ctx.shadowBlur = 12; ctx.stroke(); ctx.restore(); }
+    else ctx.stroke();
+
+    // 内圈刻线
+    ctx.beginPath(); ctx.arc(cx, cy, r - 4, 0, Math.PI * 2);
+    ctx.strokeStyle = red ? '#dc2626' : '#52525b';
+    ctx.lineWidth = 1; ctx.stroke();
+
+    ctx.fillStyle = red ? '#b91c1c' : '#f4f4f5';
+    ctx.font = PIECE_FONT;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(LABEL[p.s][p.t], cx, cy + 1);
   }
 
   function drawBoard() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawBackground();
     drawGrid();
+    drawCoordinates();
+    drawLastMove();
     if (state.check && !over()) {
       for (let y = 0; y < 10; y++) for (let x = 0; x < 9; x++) {
         const p = state.board[y][x];
         if (p && p.t === 'k' && Xiangqi.inCheck(state.board, p.s)) {
           ctx.beginPath(); ctx.arc(px(x), py(y), CELL * 0.48, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(239,68,68,0.6)'; ctx.lineWidth = 3; ctx.stroke();
+          ctx.strokeStyle = 'rgba(239,68,68,0.7)'; ctx.lineWidth = 3; ctx.stroke();
         }
       }
     }
@@ -82,8 +160,12 @@
       if (p) drawPiece(x, y, p, selected && selected[0] === x && selected[1] === y);
     }
     legal.forEach(([x, y]) => {
-      ctx.beginPath(); ctx.arc(px(x), py(y), 8, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(16,185,129,0.8)'; ctx.fill();
+      ctx.save();
+      ctx.shadowColor = 'rgba(16,185,129,0.8)';
+      ctx.shadowBlur = 8;
+      ctx.beginPath(); ctx.arc(px(x), py(y), 7, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16,185,129,0.9)'; ctx.fill();
+      ctx.restore();
     });
   }
 
@@ -125,6 +207,7 @@
     if (!res) return false;
     hist.push(snap(state));
     state = Object.assign({}, state, res);
+    lastMove = { from: from, to: to };
     selected = null; legal = [];
     undoAsked = null; undoFrom = null;
     return true;
@@ -133,6 +216,7 @@
   function undoOnce() {
     if (!hist.length) return false;
     state = hist.pop();
+    lastMove = null;
     selected = null; legal = [];
     return true;
   }
@@ -171,7 +255,7 @@
 
   function newGame() {
     if (!over()) return;
-    state = fresh(); hist = []; selected = null; legal = [];
+    state = fresh(); hist = []; selected = null; legal = []; lastMove = null;
     undoAsked = null; undoFrom = null;
     bus.send({ kind: 'reset' });
     render();
@@ -238,7 +322,7 @@
     } else if (d.kind === 'reset') {
       // 对局进行中忽略对方发来的重置请求，只允许在对局结束后开新局。
       if (over()) {
-        state = fresh(); hist = []; selected = null; legal = [];
+        state = fresh(); hist = []; selected = null; legal = []; lastMove = null;
         undoAsked = null; undoFrom = null;
       }
     }
