@@ -1,0 +1,40 @@
+/* 扑克牌桌共享样式：深色工业风毡布、座位、出牌区、手牌与操作按钮。 */
+.ct-table { max-width: 1040px; margin: 12px auto 0; padding: 0 12px; display: flex; flex-direction: column; gap: 10px; }
+.ct-top { display: flex; justify-content: center; }
+.ct-mid { display: grid; grid-template-columns: 190px 1fr 190px; gap: 12px; align-items: stretch; }
+.ct-left, .ct-right { display: flex; flex-direction: column; justify-content: center; }
+.ct-center.felt {
+  display: flex; flex-direction: column; gap: 8px; min-height: 340px; padding: 16px;
+  border-radius: 22px; border: 6px solid #121214; outline: 1px solid #1b382b;
+  background: radial-gradient(ellipse at center, #1b382b 0%, #13291f 60%, #0a140f 100%);
+  box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.5), 0 14px 30px rgba(0, 0, 0, 0.55);
+}
+.play-title { text-align: center; font-weight: 600; color: var(--gold); min-height: 22px; }
+.play-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; min-height: 44px;
+  border-radius: 10px; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.play-row.current { border-color: var(--gold); }
+.play-who { min-width: 72px; font-size: 12px; color: var(--muted); }
+.chip {
+  font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25); color: var(--ink); margin-left: auto;
+}
+.chip.pass { color: var(--muted); border-style: dashed; }
+.ct-center .fan { min-height: 0; margin-top: 0; }
+.seat.empty { opacity: 0.55; }
+.seat .fan { min-height: 0; justify-content: flex-start; margin-top: 6px; flex-wrap: wrap; }
+.seat .fan > * + * { margin-left: -18px; }
+.seat .fan .card.back.small { width: 26px; height: 36px; }
+.tag.turn { color: var(--gold); border-color: var(--gold); border-style: solid; }
+.ct-hand { max-width: 1040px; margin: 10px auto 0; padding: 0 12px 16px; }
+.ct-hand .seat.me { border-color: rgba(255, 255, 255, 0.18); }
+.ct-hand .hand { min-height: 100px; padding-top: 18px; flex-wrap: wrap; gap: 4px 0; }
+.ct-hand .controls { justify-content: center; }
+.ct-hand .btn:disabled { opacity: 0.35; }
+.rule { text-align: center; margin: 4px 0 12px; }
+@media (max-width: 760px) {
+  .ct-mid { grid-template-columns: 1fr; }
+  .ct-center.felt { min-height: 0; }
+}
+.card.sel { transform: translateY(-18px); }
