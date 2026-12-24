@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Mahjong</title>
+<html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>四人麻将 · 局域网游戏大厅</title>
 <link rel='stylesheet' href='../shared.css'></head>
 <body>
-<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Starter</span></header>
+<header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>未开局</span></header>
 <div class='wrap'>
   <canvas id='board' width='720' height='420'></canvas>
-  <aside><div id='phase' class='muted'></div><div class='muted'>Starter module: wall, draw/discard state machine, and procedural tile rendering. Meld and win detection to be completed.</div></aside>
+  <aside><div id='phase' class='muted'></div><div class='muted'>点击牌墙区域开局或摸牌；出牌时点击自己手牌中的牌即可打出。弃牌池公开显示在中央。</div></aside>
 </div>
 <script src='../../sdk.js'></script>
 <script src='../tiles.js'></script>

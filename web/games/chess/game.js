@@ -1,4 +1,4 @@
-/* 中国象棋客户端：Canvas 绘制，走子通过 GameBus 同步。认输、悔棋、对局结束锁定均在这里处理。 */
+/* 中国象棋客户端：Canvas 绘制，走子通过 GameBus 同步。认输、悔棋、对局结束后新开局均在这里处理。 */
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -106,8 +106,9 @@
     $('dot').classList.toggle('on', !!roomName);
     $('resign').disabled = !mySide || over();
     $('undo').disabled = !canAskUndo();
-    $('undo').textContent = undoAsked !== null ? '已请求悔棋，等待对方同意' : '请求悔棋';
+    $('undo').textContent = undoAsked !== null ? '已请求悔棋，等待对方同意' : '悔棋';
     $('undo-box').hidden = undoFrom === null || over();
+    // 只有对局结束后才显示“新对局”，对局进行中不提供重置。
     $('reset').hidden = !over();
   }
 
@@ -235,8 +236,11 @@
       undoAsked = null;
       $('log').textContent = '对方拒绝了悔棋请求';
     } else if (d.kind === 'reset') {
-      state = fresh(); hist = []; selected = null; legal = [];
-      undoAsked = null; undoFrom = null;
+      // 对局进行中忽略对方发来的重置请求，只允许在对局结束后开新局。
+      if (over()) {
+        state = fresh(); hist = []; selected = null; legal = [];
+        undoAsked = null; undoFrom = null;
+      }
     }
     render();
   });
