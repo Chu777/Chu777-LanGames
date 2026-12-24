@@ -17,6 +17,10 @@
     '认输': '认输',
   };
   const PIECE_FONT = 'bold 26px "Noto Serif SC", STSong, SimSun, serif';
+  // 木纹配色
+  const WOOD_LIGHT = '#c8a165', WOOD_DARK = '#b58848';
+  const INK = '#3b2a14';
+  const FRAME = '#6b4423';
 
   const bus = GameBus.fromLocation('chess');
   const fresh = () => ({ board: Xiangqi.initial(), turn: 'r', check: false, winner: null, reason: null });
@@ -38,26 +42,48 @@
   const px = (x) => PAD + x * CELL;
   const py = (y) => PAD + y * CELL;
 
+  // 整体背景：深色桌面 + 木质边框 + 棋盘木纹
   function drawBackground() {
-    const g = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
-    g.addColorStop(0, '#27272b');
-    g.addColorStop(1, '#141417');
-    ctx.fillStyle = g;
+    ctx.fillStyle = '#1b130b';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    // 棋盘底面：深色石板与暖木色的过渡
+    const x0 = px(0) - 22, y0 = py(0) - 22;
+    const w = px(8) - px(0) + 44, h = py(9) - py(0) + 44;
+    const frame = ctx.createLinearGradient(x0, y0, x0 + w, y0 + h);
+    frame.addColorStop(0, '#8a5d2e');
+    frame.addColorStop(0.5, FRAME);
+    frame.addColorStop(1, '#4a2e15');
+    ctx.fillStyle = frame;
+    ctx.fillRect(x0, y0, w, h);
+    ctx.strokeStyle = 'rgba(255,220,160,0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x0 + 4.5, y0 + 4.5, w - 9, h - 9);
+    // 棋盘木面：暖金渐变
     const b = ctx.createLinearGradient(px(0), py(0), px(8), py(9));
-    b.addColorStop(0, '#2b2a2e');
-    b.addColorStop(1, '#1d1c20');
+    b.addColorStop(0, WOOD_LIGHT);
+    b.addColorStop(1, WOOD_DARK);
     ctx.fillStyle = b;
     ctx.fillRect(px(0) - 14, py(0) - 14, px(8) - px(0) + 28, py(9) - py(0) + 28);
-    ctx.strokeStyle = '#3f3f46';
+    // 细木纹：沿横向的淡色纹路
+    ctx.save();
+    ctx.globalAlpha = 0.09;
+    ctx.strokeStyle = '#5a3a18';
     ctx.lineWidth = 1;
+    for (let i = 0; i < 26; i++) {
+      const y = py(0) - 14 + i * ((py(9) - py(0) + 28) / 25);
+      ctx.beginPath();
+      ctx.moveTo(px(0) - 14, y);
+      ctx.bezierCurveTo(px(2), y + 3, px(5), y - 3, px(8) + 14, y + 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
     ctx.strokeRect(px(0) - 14.5, py(0) - 14.5, px(8) - px(0) + 29, py(9) - py(0) + 29);
   }
 
   function drawGrid() {
-    ctx.strokeStyle = '#71717a';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.2;
     for (let y = 0; y < 10; y++) { ctx.beginPath(); ctx.moveTo(px(0), py(y)); ctx.lineTo(px(8), py(y)); ctx.stroke(); }
     for (let x = 0; x < 9; x++) {
       ctx.beginPath();
@@ -68,17 +94,20 @@
     // 九宫斜线
     ctx.beginPath(); ctx.moveTo(px(3), py(0)); ctx.lineTo(px(5), py(2)); ctx.moveTo(px(5), py(0)); ctx.lineTo(px(3), py(2)); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(px(3), py(7)); ctx.lineTo(px(5), py(9)); ctx.moveTo(px(5), py(7)); ctx.lineTo(px(3), py(9)); ctx.stroke();
-    // 楚河汉界
-    ctx.fillStyle = '#a1a1aa';
-    ctx.font = '22px "Noto Serif SC", STSong, SimSun, serif';
+    // 楚河汉界：淡墨书法水印
+    ctx.save();
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = INK;
+    ctx.font = 'bold 38px "Noto Serif SC", STKaiti, KaiTi, STSong, serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('楚 河', px(2), py(RIVER_Y));
     ctx.fillText('漢 界', px(6), py(RIVER_Y));
+    ctx.restore();
   }
 
   // 棋盘边缘的列坐标（红方视角：左侧为九路）
   function drawCoordinates() {
-    ctx.fillStyle = '#a1a1aa';
+    ctx.fillStyle = '#f5e6c8';
     ctx.font = '13px Inter, -apple-system, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (let x = 0; x < 9; x++) {
@@ -95,46 +124,47 @@
       ctx.save();
       ctx.shadowColor = 'rgba(245,158,11,0.55)';
       ctx.shadowBlur = 10;
-      ctx.strokeStyle = 'rgba(245,158,11,0.75)';
+      ctx.strokeStyle = 'rgba(180,40,20,0.8)';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(px(x) - s / 2, py(y) - s / 2, s, s);
       ctx.restore();
     });
   }
 
+  // 立体棋子：象牙（红）与乌木（黑）质感，文字对比度高
   function drawPiece(x, y, p, highlight) {
     const r = CELL * 0.42;
     const cx = px(x), cy = py(y);
     const red = p.s === 'r';
     ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowColor = 'rgba(40,20,5,0.55)';
     ctx.shadowBlur = 8;
     ctx.shadowOffsetY = 3;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = red ? '#f5efe2' : '#2e2e33';
+    ctx.fillStyle = red ? '#f7f0dc' : '#1f1d1b';
     ctx.fill();
     ctx.restore();
 
     // 立体感：径向渐变
     const g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
-    if (red) { g.addColorStop(0, '#fffaf0'); g.addColorStop(1, '#d9cfbb'); }
-    else { g.addColorStop(0, '#4b4b53'); g.addColorStop(1, '#18181b'); }
+    if (red) { g.addColorStop(0, '#fffdf5'); g.addColorStop(1, '#e2d6b8'); }
+    else { g.addColorStop(0, '#4a4540'); g.addColorStop(1, '#121010'); }
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fillStyle = g; ctx.fill();
 
     // 外圈
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.lineWidth = highlight ? 2.5 : 1.5;
-    ctx.strokeStyle = highlight ? '#f59e0b' : (red ? '#b91c1c' : '#a1a1aa');
+    ctx.strokeStyle = highlight ? '#f59e0b' : (red ? '#8b1a10' : '#d6c7a1');
     if (highlight) { ctx.save(); ctx.shadowColor = 'rgba(245,158,11,0.8)'; ctx.shadowBlur = 12; ctx.stroke(); ctx.restore(); }
     else ctx.stroke();
 
     // 内圈刻线
     ctx.beginPath(); ctx.arc(cx, cy, r - 4, 0, Math.PI * 2);
-    ctx.strokeStyle = red ? '#dc2626' : '#52525b';
+    ctx.strokeStyle = red ? '#b91c1c' : '#8c7a52';
     ctx.lineWidth = 1; ctx.stroke();
 
-    ctx.fillStyle = red ? '#b91c1c' : '#f4f4f5';
+    ctx.fillStyle = red ? '#9b1c12' : '#f3e7c4';
     ctx.font = PIECE_FONT;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(LABEL[p.s][p.t], cx, cy + 1);
@@ -151,7 +181,7 @@
         const p = state.board[y][x];
         if (p && p.t === 'k' && Xiangqi.inCheck(state.board, p.s)) {
           ctx.beginPath(); ctx.arc(px(x), py(y), CELL * 0.48, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(239,68,68,0.7)'; ctx.lineWidth = 3; ctx.stroke();
+          ctx.strokeStyle = 'rgba(190,30,20,0.8)'; ctx.lineWidth = 3; ctx.stroke();
         }
       }
     }
@@ -161,10 +191,10 @@
     }
     legal.forEach(([x, y]) => {
       ctx.save();
-      ctx.shadowColor = 'rgba(16,185,129,0.8)';
-      ctx.shadowBlur = 8;
+      ctx.shadowColor = 'rgba(16,120,80,0.7)';
+      ctx.shadowBlur = 6;
       ctx.beginPath(); ctx.arc(px(x), py(y), 7, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(16,185,129,0.9)'; ctx.fill();
+      ctx.fillStyle = 'rgba(16,140,90,0.9)'; ctx.fill();
       ctx.restore();
     });
   }
