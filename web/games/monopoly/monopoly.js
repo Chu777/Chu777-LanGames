@@ -8,47 +8,50 @@
   const GROUP_HEX = ['#92400e', '#7dd3fc', '#f472b6', '#fb923c', '#ef4444', '#facc15', '#22c55e', '#2563eb'];
   const MULT = [1, 5, 15, 45, 80];
   const OFF = [[-14, -14], [14, -14], [-14, 14], [14, 14]];
+  const STEP_MS = 150;
+  const ROLL_MS = 450;
+  const FACES = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
   const TILE_DATA = [
-    ['GO', 'S'],
-    ['Mediterranean', 'P', 60, 2, 0, 50],
-    ['Community Chest', 'C', 'chest'],
-    ['Baltic', 'P', 60, 4, 0, 50],
-    ['Income Tax', 'T', 200],
-    ['Reading Railroad', 'R', 200],
-    ['Oriental', 'P', 100, 6, 1, 50],
-    ['Chance', 'C', 'chance'],
-    ['Vermont', 'P', 100, 6, 1, 50],
-    ['Connecticut', 'P', 120, 8, 1, 50],
-    ['Jail', 'S'],
-    ['St. Charles', 'P', 140, 10, 2, 100],
-    ['Electric Co.', 'U', 150],
-    ['States', 'P', 140, 10, 2, 100],
-    ['Virginia', 'P', 160, 12, 2, 100],
-    ['Pennsylvania RR', 'R', 200],
-    ['St. James', 'P', 180, 14, 3, 100],
-    ['Community Chest', 'C', 'chest'],
-    ['Tennessee', 'P', 180, 14, 3, 100],
-    ['New York', 'P', 200, 16, 3, 100],
-    ['Free Parking', 'S'],
-    ['Kentucky', 'P', 220, 18, 4, 150],
-    ['Chance', 'C', 'chance'],
-    ['Indiana', 'P', 220, 18, 4, 150],
-    ['Illinois', 'P', 240, 20, 4, 150],
-    ['B&O Railroad', 'R', 200],
-    ['Atlantic', 'P', 260, 22, 5, 150],
-    ['Ventnor', 'P', 260, 22, 5, 150],
-    ['Water Works', 'U', 150],
-    ['Marvin Gardens', 'P', 280, 24, 5, 150],
-    ['Go To Jail', 'S'],
-    ['Pacific', 'P', 300, 26, 6, 200],
-    ['North Carolina', 'P', 300, 26, 6, 200],
-    ['Community Chest', 'C', 'chest'],
-    ['Pennsylvania Ave', 'P', 320, 28, 6, 200],
-    ['Short Line', 'R', 200],
-    ['Chance', 'C', 'chance'],
-    ['Park Place', 'P', 350, 35, 7, 200],
-    ['Luxury Tax', 'T', 100],
-    ['Boardwalk', 'P', 400, 50, 7, 200],
+    ['起点', 'S'],
+    ['地中海大道', 'P', 60, 2, 0, 50],
+    ['社区机遇', 'C', 'chest'],
+    ['波罗的海大道', 'P', 60, 4, 0, 50],
+    ['所得税', 'T', 200],
+    ['火车站', 'R', 200],
+    ['东方路', 'P', 100, 6, 1, 50],
+    ['机遇', 'C', 'chance'],
+    ['佛蒙特大道', 'P', 100, 6, 1, 50],
+    ['康涅狄格大道', 'P', 120, 8, 1, 50],
+    ['监狱', 'S'],
+    ['圣查尔斯路', 'P', 140, 10, 2, 100],
+    ['电力公司', 'U', 150],
+    ['州大道', 'P', 140, 10, 2, 100],
+    ['弗吉尼亚大道', 'P', 160, 12, 2, 100],
+    ['港口火车站', 'R', 200],
+    ['圣詹姆斯路', 'P', 180, 14, 3, 100],
+    ['社区机遇', 'C', 'chest'],
+    ['田纳西大道', 'P', 180, 14, 3, 100],
+    ['纽约大道', 'P', 200, 16, 3, 100],
+    ['免费停车场', 'S'],
+    ['肯塔基大道', 'P', 220, 18, 4, 150],
+    ['机遇', 'C', 'chance'],
+    ['印第安纳大道', 'P', 220, 18, 4, 150],
+    ['伊利诺伊大道', 'P', 240, 20, 4, 150],
+    ['快速线火车站', 'R', 200],
+    ['大西洋大道', 'P', 260, 22, 5, 150],
+    ['文图诺大道', 'P', 260, 22, 5, 150],
+    ['自来水厂', 'U', 150],
+    ['马文花园', 'P', 280, 24, 5, 150],
+    ['入狱', 'S'],
+    ['太平洋大道', 'P', 300, 26, 6, 200],
+    ['北卡罗来纳大道', 'P', 300, 26, 6, 200],
+    ['社区机遇', 'C', 'chest'],
+    ['宾夕法尼亚大道', 'P', 320, 28, 6, 200],
+    ['短线火车站', 'R', 200],
+    ['机遇', 'C', 'chance'],
+    ['公园路', 'P', 350, 35, 7, 200],
+    ['奢侈税', 'T', 100],
+    ['木板路', 'P', 400, 50, 7, 200],
   ];
   const TILES = TILE_DATA.map((d, i) => {
     const t = { i: i, name: d[0], kind: d[1] };
@@ -65,6 +68,10 @@
   let members = [];
   let state = null;
   let lastKey = '';
+  let shown = null;      // pawn positions currently drawn, one per player
+  let animating = false; // true while dice or pawn animation runs locally
+  let animTimer = 0;
+  let rollingFaces = null;
 
   function tileXY(i) {
     if (i <= 10) return [10 - i, 10];
@@ -119,14 +126,14 @@
 
   function gain(st, amt) {
     st.players[st.turn].cash += amt;
-    log(st, cur(st).name + ' collects ' + amt);
+    log(st, cur(st).name + ' 获得 $' + amt);
   }
 
   function pay(st, from, to, amt, why) {
     const p = st.players[from];
     p.cash -= amt;
     if (to >= 0) st.players[to].cash += amt;
-    log(st, p.name + ' pays ' + amt + (to >= 0 ? ' to ' + st.players[to].name : ' to the bank') + (why || ''));
+    log(st, p.name + ' 支付 $' + amt + (to >= 0 ? ' 给 ' + st.players[to].name : ' 给银行') + (why || ''));
     if (p.cash < 0) {
       raise(st, from);
       if (p.cash < 0) bankrupt(st, from, to);
@@ -153,12 +160,12 @@
     });
     st.again = false;
     st.stage = 'manage';
-    log(st, p.name + ' is bankrupt and out of the game');
+    log(st, p.name + ' 破产，退出游戏');
     const left = st.players.map((_, j) => j).filter((j) => alive(st, j));
     if (left.length === 1) {
       st.stage = 'over';
       st.winner = left[0];
-      log(st, st.players[left[0]].name + ' wins the game');
+      log(st, st.players[left[0]].name + ' 赢得了游戏');
     }
   }
 
@@ -167,7 +174,7 @@
     cur(st).jail = 1;
     st.doubles = 0;
     st.again = false;
-    log(st, cur(st).name + ' goes to jail');
+    log(st, cur(st).name + ' 入狱');
   }
 
   function moveTo(st, idx, collect) {
@@ -177,23 +184,23 @@
   }
 
   const CHANCE = [
-    ['Bank dividend: collect 50', (s) => gain(s, 50)],
-    ['Speeding fine: pay 15', (s) => pay(s, s.turn, -1, 15, ' (speeding fine)')],
-    ['Advance to GO and collect 200', (s) => moveTo(s, 0, true)],
-    ['Go directly to jail', (s) => sendToJail(s)],
-    ['Advance to Boardwalk', (s) => moveTo(s, 39, false)],
+    ['银行分红：获得 $50', (s) => gain(s, 50)],
+    ['超速罚款：支付 $15', (s) => pay(s, s.turn, -1, 15, '（超速罚款）')],
+    ['前进到起点，获得 $200', (s) => moveTo(s, 0, true)],
+    ['直接入狱', (s) => sendToJail(s)],
+    ['前进到木板路', (s) => moveTo(s, 39, false)],
   ];
   const CHEST = [
-    ['Bank error in your favor: collect 100', (s) => gain(s, 100)],
-    ['Doctor fee: pay 50', (s) => pay(s, s.turn, -1, 50, ' (doctor fee)')],
-    ['Holiday fund matures: collect 80', (s) => gain(s, 80)],
-    ['Advance to Illinois Avenue', (s) => moveTo(s, 24, false)],
+    ['银行失误对你有利：获得 $100', (s) => gain(s, 100)],
+    ['医药费：支付 $50', (s) => pay(s, s.turn, -1, 50, '（医药费）')],
+    ['节日基金到期：获得 $80', (s) => gain(s, 80)],
+    ['前进到伊利诺伊大道', (s) => moveTo(s, 24, false)],
   ];
 
   function drawCard(st, deck) {
     const list = deck === 'chance' ? CHANCE : CHEST;
     const card = list[Math.floor(Math.random() * list.length)];
-    log(st, 'Card: ' + card[0]);
+    log(st, '卡牌：' + card[0]);
     card[1](st);
   }
 
@@ -202,11 +209,11 @@
     const t = TILES[p.pos];
     st.stage = 'manage';
     if (t.kind === 'S') {
-      if (t.name === 'Go To Jail') sendToJail(st);
+      if (t.name === '入狱') sendToJail(st);
       return;
     }
     if (t.kind === 'T') {
-      pay(st, st.turn, -1, t.amount, ' (tax)');
+      pay(st, st.turn, -1, t.amount, '（税款）');
       return;
     }
     if (t.kind === 'C') {
@@ -217,15 +224,15 @@
     if (o === -1) {
       if (p.cash >= t.price) {
         st.stage = 'buy';
-        log(st, p.name + ' landed on ' + t.name + ' (' + t.price + ')');
+        log(st, p.name + ' 停在 ' + t.name + '（售价 $' + t.price + '）');
       } else {
-        log(st, p.name + ' cannot afford ' + t.name);
+        log(st, p.name + ' 买不起 ' + t.name);
       }
       return;
     }
     if (o === st.turn) return;
     const due = rentDue(st, t, st.dice[0] + st.dice[1]);
-    pay(st, st.turn, o, due, ' rent to ' + st.players[o].name + ' for ' + t.name);
+    pay(st, st.turn, o, due, '，作为 ' + t.name + ' 的租金给 ' + st.players[o].name);
   }
 
   function doRoll(st) {
@@ -240,15 +247,15 @@
     if (p.jail > 0) {
       if (!dbl) {
         p.jail--;
-        log(st, p.name + ' rolled ' + a + '+' + b + ' and stays in jail');
+        log(st, p.name + ' 掷出 ' + a + '+' + b + '，仍在狱中');
         return;
       }
       p.jail = 0;
-      log(st, p.name + ' rolled doubles and leaves jail');
+      log(st, p.name + ' 掷出双数，出狱');
     }
     st.doubles = dbl ? st.doubles + 1 : 0;
     if (st.doubles === 3) {
-      log(st, p.name + ' rolled three doubles');
+      log(st, p.name + ' 连续三次掷出双数');
       sendToJail(st);
       st.doubles = 0;
       return;
@@ -257,7 +264,7 @@
     const old = p.pos;
     p.pos = (p.pos + sum) % 40;
     if (p.pos < old) gain(st, 200);
-    log(st, p.name + ' rolled ' + a + '+' + b + ' and landed on ' + TILES[p.pos].name);
+    log(st, p.name + ' 掷出 ' + a + '+' + b + '，走到 ' + TILES[p.pos].name);
     landOn(st);
   }
 
@@ -300,7 +307,7 @@
       doubles: 0,
       winner: -1,
       seq: 0,
-      msg: names[0] + ' to roll',
+      msg: names[0] + ' 请掷骰',
       log: [],
     };
   }
@@ -314,7 +321,7 @@
   }
 
   function mine() {
-    return !!state && state.stage !== 'over' && ownerId(state.turn) === me;
+    return !!state && !animating && state.stage !== 'over' && ownerId(state.turn) === me;
   }
 
   function action(fn) {
@@ -322,6 +329,55 @@
     const st = clone(state);
     fn(st);
     commit(st);
+  }
+
+  // Pawn/dice animation helpers. Animation is local only: state is committed
+  // after the roll resolves, so other players see the final position at once.
+  function runDice(done) {
+    animating = true;
+    const start = performance.now();
+    const tick = () => {
+      const t = performance.now() - start;
+      if (t >= ROLL_MS) {
+        rollingFaces = null;
+        animating = false;
+        done();
+        return;
+      }
+      rollingFaces = [Math.floor(Math.random() * 6), Math.floor(Math.random() * 6)];
+      render();
+      animTimer = setTimeout(tick, 60);
+    };
+    tick();
+  }
+
+  // Hops each pawn one tile at a time from its shown position to the target.
+  function hopTo(k, targetPos, forward, done) {
+    let pos = shown[k];
+    const step = () => {
+      if (pos === targetPos) {
+        done();
+        return;
+      }
+      pos = (pos + 1) % 40;
+      shown[k] = pos;
+      render();
+      animTimer = setTimeout(step, STEP_MS);
+    };
+    step();
+  }
+
+  function animateTo(target, done) {
+    if (!shown || !target) { done(); return; }
+    const idx = target.turn;
+    const from = shown[idx];
+    const to = target.players[idx].pos;
+    if (from === to) { done(); return; }
+    animating = true;
+    hopTo(idx, to, true, () => {
+      animating = false;
+      done();
+    });
   }
 
   function drawBoard(st) {
@@ -341,12 +397,13 @@
         ctx.fillRect(x + 1, y + 1, CELL - 2, 12);
       }
       ctx.fillStyle = '#e4e4e7';
-      ctx.font = '9px Inter, system-ui, sans-serif';
+      ctx.font = '11px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
-      wrap(t.name, x + CELL / 2, y + (t.kind === 'P' ? 16 : 6), CELL - 6, 10);
+      wrap(t.name, x + CELL / 2, y + (t.kind === 'P' ? 16 : 6), CELL - 6, 13);
       if (t.price) {
         ctx.fillStyle = '#a1a1aa';
+        ctx.font = '10px sans-serif';
         ctx.fillText('$' + t.price, x + CELL / 2, y + CELL - 13);
       }
       if (st && st.owner[t.i] >= 0) {
@@ -361,25 +418,30 @@
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(CELL, CELL, CELL * 9, CELL * 9);
     ctx.fillStyle = '#e4e4e7';
-    ctx.font = '600 26px Inter, system-ui, sans-serif';
+    ctx.font = '600 26px "Noto Sans SC", "PingFang SC", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('MONOPOLY', CELL * 5.5, CELL * 3.2);
-    ctx.font = '13px Inter, system-ui, sans-serif';
+    ctx.fillText('大富翁', CELL * 5.5, CELL * 3.2);
+    ctx.font = '13px "Noto Sans SC", "PingFang SC", sans-serif';
     ctx.fillStyle = '#71717a';
-    ctx.fillText('2 to 4 players', CELL * 5.5, CELL * 3.8);
+    ctx.fillText('2 至 4 人游戏', CELL * 5.5, CELL * 3.8);
+    if (rollingFaces) {
+      ctx.font = '48px sans-serif';
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillText(FACES[rollingFaces[0]] + ' ' + FACES[rollingFaces[1]], CELL * 5.5, CELL * 5.6);
+    }
   }
 
   function wrap(text, cx, y, maxW, lh) {
-    const words = text.split(' ');
+    const chars = Array.from(text);
     let line = '';
     let row = 0;
-    words.forEach((w) => {
-      const test = line ? line + ' ' + w : w;
+    chars.forEach((c) => {
+      const test = line + c;
       if (ctx.measureText(test).width > maxW && line) {
         if (row < 2) ctx.fillText(line, cx, y + row * lh);
         row++;
-        line = w;
+        line = c;
       } else {
         line = test;
       }
@@ -387,11 +449,11 @@
     if (row < 2) ctx.fillText(line, cx, y + row * lh);
   }
 
-  function drawTokens(st) {
-    if (!st) return;
-    st.players.forEach((p, k) => {
+  function drawTokens() {
+    if (!shown || !state) return;
+    state.players.forEach((p, k) => {
       if (p.bankrupt) return;
-      const [gx, gy] = tileXY(p.pos);
+      const [gx, gy] = tileXY(shown[k]);
       const cx = gx * CELL + CELL / 2 + OFF[k][0] * 0.6;
       const cy = gy * CELL + CELL / 2 + OFF[k][1] * 0.6 + 4;
       ctx.beginPath();
@@ -405,24 +467,27 @@
   }
 
   function face(v) {
-    return v ? String.fromCharCode(0x2680 + v - 1) : '-';
+    return v ? FACES[v - 1] : '-';
   }
 
   function render() {
     drawBoard(state);
-    drawTokens(state);
+    drawTokens();
     const m = mine();
     const st = state;
     const stage = st ? st.stage : '';
-    $('room-label').textContent = room ? room.name : 'No room';
+    const stageNames = { roll: '等待掷骰', buy: '是否购买', manage: '管理资产' };
+    $('room-label').textContent = room ? room.name : '未加入房间';
     $('dot').className = 'dot' + (room ? ' on' : '');
-    if (!room) $('turn').textContent = 'Join or create a room from the lobby';
-    else if (members.length < 2) $('turn').textContent = 'Waiting for at least 2 players';
-    else if (!st) $('turn').textContent = 'Starting';
-    else if (stage === 'over') $('turn').textContent = st.players[st.winner].name + ' wins the game';
-    else $('turn').textContent = st.players[st.turn].name + (m ? ' (you) to act' : ' to act');
-    $('stage').textContent = st && stage !== 'over' ? ('Stage: ' + stage) : '';
-    $('dice').textContent = st ? face(st.dice[0]) + ' ' + face(st.dice[1]) : '-';
+    if (!room) $('turn').textContent = '请从大厅加入或创建房间';
+    else if (members.length < 2) $('turn').textContent = '等待至少 2 名玩家加入';
+    else if (!st) $('turn').textContent = '正在开始';
+    else if (stage === 'over') $('turn').textContent = st.players[st.winner].name + ' 获胜！';
+    else $('turn').textContent = st.players[st.turn].name + (m ? '（轮到你）' : '行动中');
+    $('stage').textContent = st && stage !== 'over' ? '阶段：' + (stageNames[stage] || stage) : '';
+    $('dice').textContent = rollingFaces
+      ? FACES[rollingFaces[0]] + ' ' + FACES[rollingFaces[1]]
+      : st ? face(st.dice[0]) + ' ' + face(st.dice[1]) : '-';
     $('roll').disabled = !(m && stage === 'roll');
     $('buy').disabled = !(m && stage === 'buy' && cur(st).cash >= TILES[cur(st).pos].price);
     $('pass').disabled = !(m && stage === 'buy');
@@ -431,7 +496,7 @@
     sel.textContent = '';
     if (st && m && stage === 'manage') {
       TILES.forEach((t) => {
-        if (canBuild(st, t.i)) sel.append(new Option(t.name + ' (' + st.houses[t.i] + ' houses, $' + t.hc + ')', String(t.i)));
+        if (canBuild(st, t.i)) sel.append(new Option(t.name + '（' + st.houses[t.i] + ' 栋，$' + t.hc + '）', String(t.i)));
       });
     }
     sel.disabled = !sel.options.length;
@@ -450,13 +515,13 @@
         const sw = document.createElement('span');
         sw.className = 'swatch';
         sw.style.background = PCOL[k];
-        name.append(sw, document.createTextNode(p.name + (members[k] && members[k].id === me ? ' (you)' : '')));
+        name.append(sw, document.createTextNode(p.name + (members[k] && members[k].id === me ? '（你）' : '')));
         const cash = document.createElement('span');
         cash.textContent = '$' + p.cash;
         head.append(name, cash);
         const sub = document.createElement('div');
         sub.className = 'muted';
-        sub.textContent = 'Assets $' + assets(st, k) + (p.bankrupt ? ' (bankrupt)' : '') + (p.jail ? ' (jailed)' : '');
+        sub.textContent = '资产 $' + assets(st, k) + (p.bankrupt ? '（已破产）' : '') + (p.jail ? '（狱中）' : '');
         li.append(head, sub);
         list.append(li);
       });
@@ -469,6 +534,7 @@
     st.seq = (state ? state.seq : 0) + 1;
     st.by = 0;
     state = st;
+    shown = st.players.map((p) => p.pos);
     bus.send({ t: 'sync', state: st });
     render();
   }
@@ -483,6 +549,7 @@
   function bootstrap() {
     if (members.length < 2 || members.length > 4) {
       state = null;
+      shown = null;
       lastKey = '';
       render();
       return;
@@ -495,9 +562,31 @@
     render();
   }
 
-  $('roll').addEventListener('click', () => action((st) => {
-    if (st.stage === 'roll') doRoll(st);
-  }));
+  // Roll: animate the dice, resolve the move on the server-of-record state,
+  // then hop the pawn one tile at a time before the tile action runs.
+  function rollWithAnimation() {
+    if (!mine() || state.stage !== 'roll') return;
+    const before = clone(state);
+    runDice(() => {
+      const st = clone(before);
+      doRoll(st);
+      const landed = st.players[st.turn].pos;
+      const fromPos = shown[st.turn];
+      // Pawn movement is shown first; the resolved state (including the tile action) is committed after.
+      const stepsTarget = fromPos === landed ? [] : [landed];
+      if (stepsTarget.length === 0) {
+        commit(st);
+        return;
+      }
+      animating = true;
+      hopTo(st.turn, landed, true, () => {
+        animating = false;
+        commit(st);
+      });
+    });
+  }
+
+  $('roll').addEventListener('click', rollWithAnimation);
   $('buy').addEventListener('click', () => action((st) => {
     const p = cur(st);
     const t = TILES[p.pos];
@@ -505,45 +594,45 @@
     p.cash -= t.price;
     st.owner[t.i] = st.turn;
     st.stage = 'manage';
-    log(st, p.name + ' bought ' + t.name);
+    log(st, p.name + ' 购买了 ' + t.name);
   }));
   $('pass').addEventListener('click', () => action((st) => {
     if (st.stage !== 'buy') return;
     st.stage = 'manage';
-    log(st, cur(st).name + ' declined to buy ' + TILES[cur(st).pos].name);
+    log(st, cur(st).name + ' 放弃购买 ' + TILES[cur(st).pos].name);
   }));
   $('build').addEventListener('click', () => action((st) => {
     const i = Number($('build-select').value);
     if (st.stage !== 'manage' || !canBuild(st, i)) return;
     cur(st).cash -= TILES[i].hc;
     st.houses[i]++;
-    log(st, cur(st).name + ' built a house on ' + TILES[i].name);
+    log(st, cur(st).name + ' 在 ' + TILES[i].name + ' 建造了一栋房屋');
   }));
   $('end').addEventListener('click', () => action((st) => {
     if (st.stage !== 'manage') return;
     if (st.again && alive(st, st.turn)) {
       st.stage = 'roll';
       st.again = false;
-      log(st, cur(st).name + ' rolled doubles and goes again');
+      log(st, cur(st).name + ' 掷出双数，再掷一次');
       return;
     }
     st.turn = nextAlive(st);
     st.doubles = 0;
     st.again = false;
     st.stage = 'roll';
-    log(st, cur(st).name + ' to roll');
+    log(st, cur(st).name + ' 请掷骰');
   }));
   $('reset').addEventListener('click', () => {
     if (members.length && members[0].id === me) newGame();
   });
 
-  bus.on('open', () => { $('status').textContent = 'Connected'; });
-  bus.on('close', () => { $('status').textContent = 'Reconnecting'; });
+  bus.on('open', () => { $('status').textContent = '已连接'; });
+  bus.on('close', () => { $('status').textContent = '重连中'; });
   bus.on('room_joined', (m) => {
     room = m.room;
     me = m.you;
     members = room.members;
-    $('status').textContent = 'In room';
+    $('status').textContent = '已加入房间';
     bootstrap();
   });
   bus.on('room_updated', (m) => {
@@ -555,6 +644,7 @@
     room = null;
     members = [];
     state = null;
+    shown = null;
     lastKey = '';
     render();
   });
@@ -563,10 +653,29 @@
     const d = m.data;
     if (!d || d.t !== 'sync' || !d.state) return;
     if (!isAuthorised(m.from.id, d.state)) return;
-    state = d.state;
+    const incoming = d.state;
+    if (!shown || shown.length !== incoming.players.length) {
+      shown = incoming.players.map((p) => p.pos);
+    }
+    // Remote clients animate the pawn move too, using the server-of-record positions.
+    const movedIdx = incoming.turn;
+    const beforeSame = state && state.players[movedIdx] && state.players[movedIdx].pos === incoming.players[movedIdx].pos;
+    state = incoming;
+    if (!animating && !beforeSame && shown) {
+      animating = true;
+      const k = incoming.players.findIndex((p, j) => p.pos !== shown[j]);
+      if (k >= 0) {
+        hopTo(k, incoming.players[k].pos, true, () => { animating = false; render(); });
+      } else {
+        animating = false;
+        shown = incoming.players.map((p) => p.pos);
+      }
+    } else if (!animating) {
+      shown = incoming.players.map((p) => p.pos);
+    }
     render();
   });
 
   render();
-  bus.connect().catch(() => { $('status').textContent = 'Offline'; });
+  bus.connect().catch(() => { $('status').textContent = '离线'; });
 })();
