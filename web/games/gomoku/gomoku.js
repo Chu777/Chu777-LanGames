@@ -1,18 +1,53 @@
-/* Gomoku (five in a row) on a 15x15 board with win detection and relay sync. */
+/* 五子棋：15x15 棋盘。支持认输、求和、悔棋与对局结束后的新对局，所有操作通过房间中继同步。 */
 (function () {
   'use strict';
-  const N = 15, PAD = 30, CELL = 36;
-  const canvas = document.getElementById('board');
+  const N = 15;
+  const PAD = 36;
+  const CELL = 34;
+  const SIZE = PAD * 2 + CELL * (N - 1);
+  const COLS = 'ABCDEFGHJKLMNOP';
+  const STARS = [[3, 3], [11, 3], [3, 11], [11, 11], [7, 7]];
+  const ERRORS = {
+    'room is full': '房间已满',
+    'room not found': '房间不存在',
+    'not in a room': '尚未加入房间',
+    'target not in room': '目标玩家不在房间内',
+    'unknown game': '未知游戏',
+    'unknown message type': '未知消息类型',
+    'invalid JSON': '消息格式错误',
+    'expected a JSON object': '消息格式错误',
+  };
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('board');
   const ctx = canvas.getContext('2d');
+  canvas.width = SIZE;
+  canvas.height = SIZE;
   const bus = GameBus.fromLocation('gomoku');
-  let board, turn, winner, winLine, mySide = null;
+
+  let board, turn, winner, winLine, moves;
+  let mySide = null;
+  let myId = null;
+  let inRoom = false;
+  let roomName = '';
+  let pending = null; // 'draw' | 'undo' | null: my outstanding request
+  let dialogOk = null;
+  let dialogCancel = null;
+  let toastTimer = 0;
+
+  const other = (p) => (p === 1 ? 2 : 1);
+  const sideName = (p) => (p === 1 ? '黑方' : '白方');
+  const xy = (x, y) => [PAD + x * CELL, PAD + y * CELL];
 
   function reset() {
     board = Array.from({ length: N }, () => Array(N).fill(0));
-    turn = 1; winner = 0; winLine = null;
+    turn = 1;
+    winner = 0;
+    winLine = null;
+    moves = [];
+    pending = null;
   }
 
-  // Returns the 5+ run line through (x, y) for player p, or null.
+  // Returns the run of 5+ stones through (x, y) for player p, sorted along the line, or null.
   function checkWin(b, x, y, p) {
     const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
     for (const [dx, dy] of dirs) {
@@ -20,10 +55,12 @@
       for (const s of [1, -1]) {
         let nx = x + dx * s, ny = y + dy * s;
         while (nx >= 0 && nx < N && ny >= 0 && ny < N && b[ny][nx] === p) {
-          line.push([nx, ny]); nx += dx * s; ny += dy * s;
+          line.push([nx, ny]);
+          nx += dx * s;
+          ny += dy * s;
         }
       }
-      if (line.length >= 5) return line;
+      if (line.length >= 5) return line.sort((a, c) => a[0] - c[0] || a[1] - c[1]);
     }
     return null;
   }
@@ -31,81 +68,327 @@
   function place(x, y, p) {
     if (winner || board[y][x] !== 0 || p !== turn) return false;
     board[y][x] = p;
+    moves.push([x, y, p]);
     const line = checkWin(board, x, y, p);
-    if (line) { winner = p; winLine = line; }
-    else if (board.every((row) => row.every((c) => c !== 0))) winner = -1;
-    turn = p === 1 ? 2 : 1;
+    if (line) {
+      winner = p;
+      winLine = line;
+    } else if (moves.length === N * N) {
+      winner = -1;
+    }
+    turn = other(p);
     return true;
   }
 
-  function render() {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#18181b';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = '#3f3f46'; ctx.lineWidth = 1;
+  // Takes back the most recent move and hands the turn back to its owner.
+  function undoLast() {
+    const m = moves.pop();
+    if (!m) return;
+    board[m[1]][m[0]] = 0;
+    turn = m[2];
+    winner = 0;
+    winLine = null;
+  }
+
+  function lastMove() {
+    return moves.length ? moves[moves.length - 1] : null;
+  }
+
+  function send(kind, extra) {
+    bus.send(Object.assign({ kind: kind }, extra || {}));
+  }
+
+  function toast(text) {
+    const t = $('toast');
+    t.textContent = text;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 2400);
+  }
+
+  function closeDialog() {
+    $('dialog').hidden = true;
+    dialogOk = null;
+    dialogCancel = null;
+  }
+
+  function ask(title, text, okText, cancelText, onOk, onCancel) {
+    $('dialog-title').textContent = title;
+    $('dialog-text').textContent = text;
+    $('dialog-ok').textContent = okText;
+    $('dialog-cancel').textContent = cancelText;
+    dialogOk = () => { closeDialog(); if (onOk) onOk(); };
+    dialogCancel = () => { closeDialog(); if (onCancel) onCancel(); };
+    $('dialog').hidden = false;
+  }
+
+  function applySeat(room) {
+    const idx = room.members.findIndex((p) => p.id === myId);
+    mySide = idx === 0 ? 1 : idx === 1 ? 2 : null;
+  }
+
+  function drawBoard() {
+    const g = ctx.createLinearGradient(0, 0, SIZE, SIZE);
+    g.addColorStop(0, '#e9bf7e');
+    g.addColorStop(0.5, '#d9a663');
+    g.addColorStop(1, '#c48c4c');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, SIZE, SIZE);
+
+    ctx.strokeStyle = '#4a2f14';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
     for (let i = 0; i < N; i++) {
-      ctx.beginPath(); ctx.moveTo(PAD + i * CELL, PAD); ctx.lineTo(PAD + i * CELL, PAD + (N - 1) * CELL); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(PAD, PAD + i * CELL); ctx.lineTo(PAD + (N - 1) * CELL, PAD + i * CELL); ctx.stroke();
+      const [x0, y0] = xy(i, 0);
+      const [x1, y1] = xy(0, i);
+      ctx.moveTo(x0, PAD);
+      ctx.lineTo(x0, PAD + (N - 1) * CELL);
+      ctx.moveTo(PAD, y1);
+      ctx.lineTo(PAD + (N - 1) * CELL, y1);
     }
-    [[3, 3], [11, 3], [3, 11], [11, 11], [7, 7]].forEach(([x, y]) => {
-      ctx.beginPath(); ctx.arc(PAD + x * CELL, PAD + y * CELL, 3, 0, Math.PI * 2);
-      ctx.fillStyle = '#71717a'; ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#4a2f14';
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < N; i++) {
+      const [cx] = xy(i, 0);
+      const [, cy] = xy(0, i);
+      ctx.fillText(COLS[i], cx, PAD / 2);
+      ctx.fillText(COLS[i], cx, SIZE - PAD / 2);
+      ctx.fillText(String(N - i), PAD / 2, cy);
+      ctx.fillText(String(N - i), SIZE - PAD / 2, cy);
+    }
+
+    STARS.forEach(([x, y]) => {
+      const [cx, cy] = xy(x, y);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
     });
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-      const p = board[y][x];
-      if (!p) continue;
-      ctx.beginPath(); ctx.arc(PAD + x * CELL, PAD + y * CELL, CELL * 0.42, 0, Math.PI * 2);
-      ctx.fillStyle = p === 1 ? '#e4e4e7' : '#10b981';
+  }
+
+  function drawStone(x, y, p) {
+    const [cx, cy] = xy(x, y);
+    const r = CELL * 0.44;
+    ctx.save();
+    ctx.shadowColor = 'rgba(40,20,0,0.45)';
+    ctx.shadowBlur = 6;
+    ctx.shadowOffsetX = 2;
+    ctx.shadowOffsetY = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = p === 1 ? '#111' : '#f5f5f5';
+    ctx.fill();
+    ctx.restore();
+
+    const g = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.35, r * 0.1, cx, cy, r);
+    if (p === 1) {
+      g.addColorStop(0, '#5b5b5b');
+      g.addColorStop(0.6, '#1c1c1c');
+      g.addColorStop(1, '#000');
+    } else {
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.7, '#e4e4e4');
+      g.addColorStop(1, '#b8b8b8');
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(cx - r * 0.35, cy - r * 0.4, r * 0.32, r * 0.2, -0.5, 0, Math.PI * 2);
+    ctx.fillStyle = p === 1 ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.9)';
+    ctx.fill();
+  }
+
+  function updatePanel() {
+    $('room-label').textContent = roomName || '未加入房间';
+    $('dot').classList.toggle('on', inRoom);
+    $('side').textContent = !inRoom ? '' : mySide === 1 ? '你执黑（先手）' : mySide === 2 ? '你执白（后手）' : '观战中';
+    let turnText;
+    if (winner === -1) turnText = '对局结束：和棋';
+    else if (winner) turnText = '对局结束：' + sideName(winner) + '获胜';
+    else turnText = sideName(turn) + '落子' + (mySide ? (mySide === turn ? '（轮到你）' : '（等待对方）') : '');
+    $('turn').textContent = turnText;
+    $('wait').textContent = pending === 'draw' ? '已发出求和，等待对方回应' : pending === 'undo' ? '已请求悔棋，等待对方同意' : '';
+    const playing = mySide !== null && !winner;
+    const last = lastMove();
+    $('resign').disabled = !playing;
+    $('draw').disabled = !playing || !!pending;
+    $('undo').disabled = !playing || !!pending || !last || last[2] !== mySide;
+    $('new-game').disabled = mySide === null || !winner;
+  }
+
+  function render() {
+    drawBoard();
+    moves.forEach(([x, y, p]) => drawStone(x, y, p));
+    const last = lastMove();
+    if (last && !winner) {
+      const [cx, cy] = xy(last[0], last[1]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#e11d48';
       ctx.fill();
     }
     if (winLine) {
-      ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 3;
+      const a = xy(winLine[0][0], winLine[0][1]);
+      const b = xy(winLine[winLine.length - 1][0], winLine[winLine.length - 1][1]);
+      ctx.strokeStyle = 'rgba(245,158,11,0.9)';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      winLine.forEach(([x, y], i) => {
-        const cx = PAD + x * CELL, cy = PAD + y * CELL;
-        if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
-      });
+      ctx.moveTo(a[0], a[1]);
+      ctx.lineTo(b[0], b[1]);
       ctx.stroke();
     }
-    const label = winner === -1 ? 'Draw' : winner ? (winner === 1 ? 'Black' : 'Green') + ' wins' :
-      (turn === 1 ? 'Black' : 'Green') + ' to move';
-    document.getElementById('turn').textContent = label + (mySide ? ' · you are ' + (mySide === 1 ? 'Black' : 'Green') : '');
+    updatePanel();
   }
 
   canvas.addEventListener('click', (ev) => {
     if (!mySide || winner) return;
+    if (turn !== mySide) {
+      toast('还没轮到你落子');
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
-    const sx = canvas.width / rect.width;
-    const x = Math.round(((ev.clientX - rect.left) * sx - PAD) / CELL);
-    const y = Math.round(((ev.clientY - rect.top) * (canvas.height / rect.height) - PAD) / CELL);
+    const x = Math.round(((ev.clientX - rect.left) * (SIZE / rect.width) - PAD) / CELL);
+    const y = Math.round(((ev.clientY - rect.top) * (SIZE / rect.height) - PAD) / CELL);
     if (x < 0 || y < 0 || x >= N || y >= N) return;
     if (place(x, y, mySide)) {
-      bus.send({ kind: 'move', x, y, p: mySide });
+      send('move', { x: x, y: y, p: mySide });
       render();
     }
   });
 
-  document.getElementById('reset').addEventListener('click', () => {
-    reset(); bus.send({ kind: 'reset' }); render();
+  $('resign').addEventListener('click', () => {
+    if (!mySide || winner) return;
+    ask('认输', '确定认输吗？认输后对方获胜。', '确定认输', '继续对局', () => {
+      winner = other(mySide);
+      pending = null;
+      send('resign', { p: mySide });
+      render();
+    });
   });
 
-  bus.on('room_joined', (m) => {
-    document.getElementById('room-label').textContent = m.room.name;
-    const idx = m.room.members.findIndex((p) => p.id === m.you);
-    mySide = idx === 0 ? 1 : idx === 1 ? 2 : null;
-    document.getElementById('dot').classList.add('on');
-    document.getElementById('status').textContent = 'In room';
+  $('draw').addEventListener('click', () => {
+    if (!mySide || winner || pending) return;
+    pending = 'draw';
+    send('draw_offer', { p: mySide });
+    toast('已向对方发出求和');
     render();
   });
+
+  $('undo').addEventListener('click', () => {
+    const last = lastMove();
+    if (!mySide || winner || pending || !last || last[2] !== mySide) return;
+    pending = 'undo';
+    send('undo_request', { p: mySide });
+    toast('已请求悔棋');
+    render();
+  });
+
+  // New game is only offered once the current game has finished.
+  $('new-game').addEventListener('click', () => {
+    if (!mySide || !winner) return;
+    reset();
+    send('new_game');
+    render();
+  });
+
+  $('dialog-ok').addEventListener('click', () => { if (dialogOk) dialogOk(); });
+  $('dialog-cancel').addEventListener('click', () => { if (dialogCancel) dialogCancel(); });
+
+  bus.on('open', () => { $('status').textContent = '已连接'; });
+  bus.on('close', () => { $('status').textContent = '重连中'; });
+  bus.on('room_joined', (m) => {
+    myId = m.you;
+    roomName = m.room.name;
+    inRoom = true;
+    applySeat(m.room);
+    $('status').textContent = '已加入房间';
+    render();
+  });
+  bus.on('room_updated', (m) => {
+    roomName = m.room.name;
+    applySeat(m.room);
+    render();
+  });
+  bus.on('player_left', () => {
+    toast('对方已离开房间');
+  });
+  bus.on('room_left', () => {
+    inRoom = false;
+    mySide = null;
+    roomName = '';
+    closeDialog();
+    reset();
+    render();
+  });
+  bus.on('error', (m) => { toast(ERRORS[m.message] || m.message); });
   bus.on('relay', (m) => {
     const d = m.data || {};
-    if (d.kind === 'move') place(d.x, d.y, d.p);
-    if (d.kind === 'reset') reset();
+    switch (d.kind) {
+      case 'move':
+        place(d.x, d.y, d.p);
+        break;
+      case 'resign':
+        if (!winner) winner = other(d.p);
+        pending = null;
+        break;
+      case 'draw_offer':
+        if (winner) break;
+        ask('求和', '对方提出求和，是否同意和棋？', '同意和棋', '拒绝', () => {
+          winner = -1;
+          send('draw_accept');
+          render();
+        }, () => {
+          send('draw_decline');
+          render();
+        });
+        break;
+      case 'draw_accept':
+        if (pending === 'draw') winner = -1;
+        pending = null;
+        toast('对方同意和棋');
+        break;
+      case 'draw_decline':
+        pending = null;
+        toast('对方拒绝求和');
+        break;
+      case 'undo_request':
+        if (winner || !lastMove()) break;
+        ask('悔棋', '对方请求悔棋，撤回其上一步落子，是否同意？', '同意悔棋', '拒绝', () => {
+          undoLast();
+          send('undo_ok');
+          render();
+        }, () => {
+          send('undo_decline');
+          render();
+        });
+        break;
+      case 'undo_ok':
+        if (pending === 'undo') pending = null;
+        undoLast();
+        toast('对方同意悔棋');
+        break;
+      case 'undo_decline':
+        pending = null;
+        toast('对方拒绝悔棋');
+        break;
+      case 'new_game':
+        closeDialog();
+        reset();
+        break;
+      default:
+        return;
+    }
     render();
   });
-  bus.on('open', () => { document.getElementById('status').textContent = 'Connected'; });
-  bus.on('close', () => { document.getElementById('status').textContent = 'Reconnecting'; });
+
   reset();
-  bus.connect().catch(() => { document.getElementById('status').textContent = 'Offline'; });
   render();
+  bus.connect().catch(() => { $('status').textContent = '离线'; });
 })();
