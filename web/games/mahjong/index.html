@@ -1,11 +1,33 @@
 <!doctype html>
 <html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>四人麻将 · 局域网游戏大厅</title>
-<link rel='stylesheet' href='../shared.css'></head>
+<link rel='stylesheet' href='../shared.css'>
+<style>
+  body { background: radial-gradient(ellipse at 50% 30%, #17503a 0%, #113824 55%, #0f2d1d 100%); min-height: 100vh; }
+  header { background: rgba(15, 45, 29, 0.6); border-bottom-color: rgba(255, 255, 255, 0.08); }
+  canvas#board {
+    background: #113824; border-color: rgba(255, 255, 255, 0.1);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5), inset 0 0 60px rgba(0, 0, 0, 0.35);
+  }
+  aside {
+    background: rgba(15, 45, 29, 0.55); border-color: rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  }
+  #phase { color: #fde68a; font-weight: 600; }
+  .hint { font-size: 12px; color: #a8c7b5; line-height: 1.7; }
+  .legend-title { font-size: 12px; color: #a8c7b5; }
+  .legend { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; color: #d6e5dc; }
+  .legend span { border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 999px; padding: 1px 8px; background: rgba(0, 0, 0, 0.25); }
+</style></head>
 <body>
 <header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>未开局</span></header>
 <div class='wrap'>
   <canvas id='board' width='720' height='420'></canvas>
-  <aside><div id='phase' class='muted'></div><div class='muted'>点击牌墙区域开局或摸牌；出牌时点击自己手牌中的牌即可打出。弃牌池公开显示在中央。</div></aside>
+  <aside>
+    <div id='phase' class='muted'></div>
+    <div class='hint'>点击牌墙区域开局或摸牌；出牌时点击自己手牌中的牌即可打出。弃牌池公开显示在中央，最近一张弃牌以金色边框高亮。</div>
+    <div class='legend-title'>牌型</div>
+    <div class='legend'><span>萬 万子</span><span>筒 筒子</span><span>索 索子</span><span>東南西北 风牌</span><span>中發白 箭牌</span></div>
+  </aside>
 </div>
 <script src='../../sdk.js'></script>
 <script src='../tiles.js'></script>
