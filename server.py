@@ -200,7 +200,15 @@ async def dispatch(conn, msg):
         if room is None:
             return await send_error(conn, 'not in a room')
         frame = {'type': 'relay', 'from': {'id': conn.id, 'name': conn.name}, 'data': msg.get('data')}
-        await asyncio.gather(*(m.send_json(frame) for m in room['members'] if m is not conn))
+        target = msg.get('to')
+        if target is not None:
+            # Private relay: deliver only to one other member, e.g. a card hand.
+            dest = next((m for m in room['members'] if m.id == str(target) and m is not conn), None)
+            if dest is None:
+                return await send_error(conn, 'target not in room')
+            await dest.send_json(frame)
+        else:
+            await asyncio.gather(*(m.send_json(frame) for m in room['members'] if m is not conn))
     elif kind == 'ping':
         await conn.send_json({'type': 'pong'})
     else:

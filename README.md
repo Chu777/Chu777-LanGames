@@ -48,4 +48,4 @@ Client to server: hello {name}, list_rooms, create_room {game, name, max_players
 
 Server to client: welcome, rooms {rooms}, room_joined {room, you}, room_updated {room}, player_left {id}, relay {from, data}, error {message}.
 
-Room relay delivers any data payload to the other members of the room, so each game defines its own message types. Ludo and Monopoly send a single message type, sync {state}, from the seat whose turn it was, and peers accept it only from that player or the room host.
+Room relay delivers any data payload to the other members of the room, so each game defines its own message types. A relay message with a `to` member id is delivered only to that member; card games use it to send each player their private hand. Ludo and Monopoly send a single message type, sync {state}, from the seat whose turn it was, and peers accept it only from that player or the room host.
