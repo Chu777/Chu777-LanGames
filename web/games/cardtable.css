@@ -31,10 +31,23 @@
 .seat .fan { min-height: 0; justify-content: flex-start; margin-top: 6px; flex-wrap: wrap; }
 .seat .fan > * + * { margin-left: -18px; }
 .seat .fan .card.back.small { width: 26px; height: 36px; }
+/* 出牌区：整手牌横向展开，相邻牌保留足够露出的宽度，点数与花色清晰可读 */
+.play-row .fan.played {
+  display: flex; flex-wrap: nowrap; align-items: center;
+  padding: 4px 10px 4px 6px; min-width: 0; overflow-x: auto;
+}
+.play-row .fan.played > * {
+  position: relative; flex: 0 0 auto;
+  box-shadow: -2px 0 6px rgba(0, 0, 0, 0.35);
+}
+.play-row .fan.played > * + * { margin-left: -6px; }
+.play-row .fan.played > *:hover { z-index: 5; transform: translateY(-4px); }
 .tag.turn { color: var(--gold); border-color: var(--gold); border-style: solid; }
 .ct-hand { max-width: 1040px; margin: 10px auto 0; padding: 0 12px 16px; }
 .ct-hand .seat.me { border-color: rgba(255, 255, 255, 0.16); }
 .ct-hand .hand { min-height: 100px; padding-top: 18px; flex-wrap: wrap; gap: 4px 0; }
+/* 手牌轻微重叠，保证每张牌的点数与花色都露出 */
+.ct-hand .hand > * + * { margin-left: -12px; }
 /* 手牌悬停上浮，选中牌更亮 */
 .ct-hand .hand .card:hover { transform: translateY(-8px); }
 .ct-hand .hand .card.sel:hover { transform: translateY(-18px); }
