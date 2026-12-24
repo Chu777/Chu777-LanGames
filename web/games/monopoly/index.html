@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Monopoly</title>
+<link rel='stylesheet' href='../shared.css'><link rel='stylesheet' href='monopoly.css'></head>
+<body>
+<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<div class='wrap'>
+  <canvas id='board' width='660' height='660'></canvas>
+  <aside class='hud'>
+    <div><span id='dot' class='dot'></span><span id='room-label'>No room</span></div>
+    <div id='turn' class='turn'></div>
+    <div id='stage' class='muted'></div>
+    <div class='dice-row'><span id='dice' class='dice'>-</span><button id='roll' class='btn btn-primary' disabled>Roll</button></div>
+    <ul id='players' class='players'></ul>
+    <div class='actions-row'>
+      <button id='buy' class='btn' disabled>Buy</button>
+      <button id='pass' class='btn' disabled>Skip</button>
+      <button id='end' class='btn' disabled>End turn</button>
+    </div>
+    <div class='build-row'>
+      <select id='build-select' disabled></select>
+      <button id='build' class='btn' disabled>Build</button>
+    </div>
+    <button id='reset' class='btn' hidden>New game</button>
+    <div id='log' class='log'></div>
+  </aside>
+</div>
+<script src='../../sdk.js'></script>
+<script src='monopoly.js'></script>
+</body></html>

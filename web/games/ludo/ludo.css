@@ -1,0 +1,11 @@
+.turn { font-weight: 600; }
+.dice-row { display: flex; align-items: center; gap: 12px; }
+.dice { font-size: 44px; line-height: 1; min-width: 48px; text-align: center; color: #e4e4e7; }
+.dice.rolling { color: #f59e0b; }
+.btn-primary { border-color: #f59e0b; color: #f59e0b; }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn:disabled:hover { border-color: #27272a; }
+.seats { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.seats li { display: flex; align-items: center; gap: 8px; color: #a1a1aa; }
+.seats li.active { color: #f4f4f5; font-weight: 600; }
+.swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }

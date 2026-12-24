@@ -1,0 +1,16 @@
+.hud { font-size: 13px; }
+.turn { font-weight: 600; }
+.dice-row { display: flex; align-items: center; gap: 12px; }
+.dice { font-size: 40px; line-height: 1; min-width: 46px; text-align: center; color: #e4e4e7; }
+.btn-primary { border-color: #f59e0b; color: #f59e0b; }
+.btn:disabled, select:disabled { opacity: 0.4; cursor: not-allowed; }
+.players { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.players li { border: 1px solid #27272a; border-radius: 4px; padding: 6px 8px; color: #a1a1aa; }
+.players li.active { border-color: #f59e0b; color: #f4f4f5; }
+.players li.out { text-decoration: line-through; opacity: 0.5; }
+.players .row { display: flex; justify-content: space-between; gap: 8px; }
+.swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.actions-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.build-row { display: flex; gap: 6px; }
+.build-row select { flex: 1; background: #18181b; color: #e4e4e7; border: 1px solid #27272a; border-radius: 4px; padding: 6px; font: inherit; }
+.log { color: #71717a; font-size: 12px; max-height: 180px; overflow-y: auto; white-space: pre-line; }

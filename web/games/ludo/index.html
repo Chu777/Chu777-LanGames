@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Aeroplane Chess</title>
+<link rel='stylesheet' href='../shared.css'><link rel='stylesheet' href='ludo.css'></head>
+<body>
+<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<div class='wrap'>
+  <canvas id='board' width='600' height='600'></canvas>
+  <aside>
+    <div><span id='dot' class='dot'></span><span id='room-label'>No room</span></div>
+    <div id='turn' class='turn'></div>
+    <div class='dice-row'><span id='dice' class='dice'>-</span><button id='roll' class='btn btn-primary' disabled>Roll dice</button></div>
+    <ul id='seats' class='seats'></ul>
+    <div id='hint' class='muted'></div>
+    <button id='reset' class='btn' hidden>New game</button>
+    <div id='log' class='muted'></div>
+  </aside>
+</div>
+<script src='../../sdk.js'></script>
+<script src='ludo.js'></script>
+</body></html>
