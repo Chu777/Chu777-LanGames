@@ -1,26 +1,26 @@
 <!doctype html>
-<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Monopoly</title>
+<html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>大富翁</title>
 <link rel='stylesheet' href='../shared.css'><link rel='stylesheet' href='monopoly.css'></head>
 <body>
-<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>连接中</span></header>
 <div class='wrap'>
   <canvas id='board' width='660' height='660'></canvas>
   <aside class='hud'>
-    <div><span id='dot' class='dot'></span><span id='room-label'>No room</span></div>
+    <div><span id='dot' class='dot'></span><span id='room-label'>未加入房间</span></div>
     <div id='turn' class='turn'></div>
     <div id='stage' class='muted'></div>
-    <div class='dice-row'><span id='dice' class='dice'>-</span><button id='roll' class='btn btn-primary' disabled>Roll</button></div>
+    <div class='dice-row'><span id='dice' class='dice'>-</span><button id='roll' class='btn btn-primary' disabled>掷骰子</button></div>
     <ul id='players' class='players'></ul>
     <div class='actions-row'>
-      <button id='buy' class='btn' disabled>Buy</button>
-      <button id='pass' class='btn' disabled>Skip</button>
-      <button id='end' class='btn' disabled>End turn</button>
+      <button id='buy' class='btn' disabled>购买</button>
+      <button id='pass' class='btn' disabled>放弃</button>
+      <button id='end' class='btn' disabled>结束回合</button>
     </div>
     <div class='build-row'>
       <select id='build-select' disabled></select>
-      <button id='build' class='btn' disabled>Build</button>
+      <button id='build' class='btn' disabled>建房</button>
     </div>
-    <button id='reset' class='btn' hidden>New game</button>
+    <button id='reset' class='btn' hidden>新对局</button>
     <div id='log' class='log'></div>
   </aside>
 </div>
