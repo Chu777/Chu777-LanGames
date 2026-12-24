@@ -33,10 +33,13 @@ GAMES = {
     'tractor': 'Tractor',
     'snake': 'Snake',
     'tetris': 'Tetris',
+    'ludo': 'Aeroplane Chess',
+    'monopoly': 'Monopoly',
 }
 GAME_MAX_PLAYERS = {
     'chess': 2, 'gomoku': 2, 'doudizhu': 3, 'guandan': 4,
     'mahjong': 4, 'tractor': 4, 'snake': 8, 'tetris': 8,
+    'ludo': 4, 'monopoly': 4,
 }
 
 CONNS = {}  # conn id -> Conn
