@@ -13,12 +13,13 @@
     chess: '中国象棋：2 人对弈。支持认输与悔棋（需对方同意），对局结束后可开新局。',
     doudizhu: '斗地主：3 人。叫分决定地主，手牌只有自己可见。',
     mahjong: '四人麻将：4 人。弃牌池公开显示在中央，点击自己手牌中的牌即可打出。',
-    ludo: '飞行棋：2 至 4 人。掷出 6 才能起飞，踩到对手会把对方送回机库。',
+    ludo: '飞行棋：2 至 4 人。房间坐满后才能开始。掷出 6 才能起飞，踩到对手会把对方送回机库。',
     monopoly: '大富翁：2 至 4 人。买地、建房、收租，把对手逼到破产即可获胜。',
   };
 
   const bus = new GameBus({ name: savedName });
   let games = {};
+  let minByGame = {};
   let maxByGame = {};
   let rooms = [];
 
@@ -73,12 +74,17 @@
     $('empty').hidden = rooms.length > 0;
   }
 
+  // Rebuild the capacity dropdown from the selected game's legal [min, max] range.
+  // A game with min == max gets a single, locked option.
   function updateMax() {
     const sel = $('max-players');
+    const id = $('game').value;
+    const min = minByGame[id] || 2;
+    const cap = maxByGame[id] || min;
     sel.textContent = '';
-    const cap = maxByGame[$('game').value] || 2;
-    for (let n = 2; n <= cap; n++) sel.append(new Option(n + ' 人', String(n)));
+    for (let n = min; n <= cap; n++) sel.append(new Option(n + ' 人', String(n)));
     sel.value = String(cap);
+    sel.disabled = min === cap;
   }
 
   function updateHint() {
@@ -123,6 +129,7 @@
   bus.on('close', () => setConn(false, '重连中'));
   bus.on('welcome', (m) => {
     games = m.games;
+    minByGame = m.min_players || {};
     maxByGame = m.max_players;
     fillCreateForm();
   });
