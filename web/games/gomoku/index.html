@@ -1,16 +1,48 @@
 <!doctype html>
-<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Gomoku</title>
-<link rel='stylesheet' href='../shared.css'></head>
+<html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>五子棋</title>
+<link rel='stylesheet' href='../shared.css'>
+<style>
+  .wrap { position: relative; }
+  #dialog[hidden], #toast[hidden] { display: none; }
+  #dialog { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 10; }
+  #dialog .box { background: #18181b; border: 1px solid #3f3f46; border-radius: 8px; padding: 20px 22px; width: min(340px, 90vw); }
+  #dialog h3 { margin: 0 0 8px; font-size: 16px; }
+  #dialog p { margin: 0 0 16px; color: #a1a1aa; font-size: 14px; line-height: 1.6; }
+  #dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #27272a; border: 1px solid #3f3f46; color: #e4e4e7; padding: 8px 14px; border-radius: 6px; font-size: 13px; z-index: 11; }
+  .panel-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .panel-actions .btn { width: 100%; }
+  .hint { font-size: 12px; color: #71717a; margin-top: 10px; line-height: 1.6; }
+</style></head>
 <body>
-<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>连接中</span></header>
 <div class='wrap'>
   <canvas id='board' width='600' height='600'></canvas>
   <aside>
-    <div><span id='dot' class='dot'></span><span id='room-label'>No room</span></div>
+    <div><span id='dot' class='dot'></span><span id='room-label'>未加入房间</span></div>
+    <div id='side' class='muted'></div>
     <div id='turn' class='muted'></div>
-    <button id='reset' class='btn'>New game</button>
+    <div id='wait' class='muted'></div>
+    <div class='panel-actions'>
+      <button id='undo' class='btn'>悔棋</button>
+      <button id='draw' class='btn'>求和</button>
+      <button id='resign' class='btn'>认输</button>
+      <button id='new-game' class='btn' disabled>新对局</button>
+    </div>
+    <p class='hint'>认输、求和、悔棋都需要确认；新对局只能在本局结束后开始。</p>
   </aside>
 </div>
+<div id='dialog' hidden>
+  <div class='box'>
+    <h3 id='dialog-title'></h3>
+    <p id='dialog-text'></p>
+    <div class='actions'>
+      <button id='dialog-cancel' class='btn'></button>
+      <button id='dialog-ok' class='btn btn-primary'></button>
+    </div>
+  </div>
+</div>
+<div id='toast' hidden></div>
 <script src='../../sdk.js'></script>
 <script src='gomoku.js'></script>
 </body></html>
