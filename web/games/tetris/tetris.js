@@ -1,18 +1,79 @@
-/* Tetris: 10x20 board, 7-bag randomizer, line clears, state machine (idle, running, paused, over). */
+/* 俄罗斯方块：10x20 棋盘，七种方块随机袋，消行计分，等级随消行数提升。状态：待开始、进行中、暂停、结束。 */
 (function () {
   'use strict';
   const W = 10, H = 20, C = 30;
   const canvas = document.getElementById('board');
   const ctx = canvas.getContext('2d');
+  const nextCanvas = document.getElementById('next');
+  const nctx = nextCanvas.getContext('2d');
   const bus = GameBus.fromLocation('tetris');
+  const FONT = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
   const SHAPES = {
     I: [[0, 1], [1, 1], [2, 1], [3, 1]], O: [[1, 0], [2, 0], [1, 1], [2, 1]],
     T: [[1, 0], [0, 1], [1, 1], [2, 1]], S: [[1, 0], [2, 0], [0, 1], [1, 1]],
     Z: [[0, 0], [1, 0], [1, 1], [2, 1]], J: [[0, 0], [0, 1], [1, 1], [2, 1]],
     L: [[2, 0], [0, 1], [1, 1], [2, 1]],
   };
+  // 霓虹配色：每种方块一个主色，渲染时派生高光与暗部
   const COLORS = { I: '#22d3ee', O: '#facc15', T: '#a855f7', S: '#10b981', Z: '#ef4444', J: '#3b82f6', L: '#f59e0b' };
-  const st = { phase: 'idle', grid: [], piece: null, bag: [], score: 0, lines: 0, timer: null, speed: 700 };
+  const st = { phase: 'idle', grid: [], piece: null, bag: [], score: 0, lines: 0, timer: null, speed: 700, lastClear: 0 };
+
+  // 颜色混合：t > 0 向白色提亮，t < 0 向黑色压暗
+  function mix(hex, t) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const target = t < 0 ? 0 : 255, p = Math.abs(t);
+    const m = (v) => Math.round(v + (target - v) * p);
+    return 'rgb(' + m(r) + ',' + m(g) + ',' + m(b) + ')';
+  }
+  function rr(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+  // 立体方块：渐变底色、内侧高光与暗边、霓虹外发光
+  function drawBlock(px, py, color) {
+    const s = C - 2, x = px + 1, y = py + 1;
+    ctx.save();
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 12;
+    const g = ctx.createLinearGradient(x, y, x, y + s);
+    g.addColorStop(0, mix(color, 0.3));
+    g.addColorStop(1, mix(color, -0.35));
+    ctx.fillStyle = g;
+    rr(ctx, x, y, s, s, 4);
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    rr(ctx, x, y, s, s, 4);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255,255,255,0.38)';
+    ctx.fillRect(x + 2, y + 2, s - 4, 3);
+    ctx.fillRect(x + 2, y + 2, 3, s - 4);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(x + 2, y + s - 4, s - 4, 3);
+    ctx.fillRect(x + s - 4, y + 2, 3, s - 4);
+    ctx.restore();
+  }
+  // 幽灵方块：只画半透明轮廓
+  function drawGhost(px, py, color) {
+    const s = C - 2, x = px + 1, y = py + 1;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.12;
+    rr(ctx, x, y, s, s, 4);
+    ctx.fill();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    rr(ctx, x + 1, y + 1, s - 2, s - 2, 4);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   function refill() {
     const keys = Object.keys(SHAPES);
@@ -32,12 +93,14 @@
       return gx < 0 || gx >= W || gy >= H || (gy >= 0 && st.grid[gy][gx]);
     });
   }
+  function level() { return Math.floor(st.lines / 10) + 1; }
   function lock() {
     st.piece.cells.forEach(([x, y]) => { st.grid[st.piece.y + y][st.piece.x + x] = COLORS[st.piece.t]; });
     let cleared = 0;
     st.grid = st.grid.filter((row) => { const full = row.every(Boolean); if (full) cleared++; return !full; });
     while (st.grid.length < H) st.grid.unshift(Array(W).fill(null));
     st.lines += cleared;
+    st.lastClear = cleared;
     st.score += [0, 100, 300, 500, 800][cleared] || 0;
     st.speed = Math.max(120, 700 - st.lines * 30);
     spawn();
@@ -65,24 +128,78 @@
   }
   function start() {
     st.grid = Array.from({ length: H }, () => Array(W).fill(null));
-    st.bag = []; st.score = 0; st.lines = 0; st.speed = 700; st.phase = 'running';
+    st.bag = []; st.score = 0; st.lines = 0; st.speed = 700; st.phase = 'running'; st.lastClear = 0;
     spawn(); restartTimer(); draw();
   }
+  function ghostY() {
+    let gy = st.piece.y;
+    while (!collide(st.piece.cells, st.piece.x, gy + 1)) gy++;
+    return gy;
+  }
+  function drawGrid() {
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = 'rgba(48,54,61,0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 1; x < W; x++) { ctx.moveTo(x * C + 0.5, 0); ctx.lineTo(x * C + 0.5, H * C); }
+    for (let y = 1; y < H; y++) { ctx.moveTo(0, y * C + 0.5); ctx.lineTo(W * C, y * C + 0.5); }
+    ctx.stroke();
+  }
+  function drawNext() {
+    nctx.fillStyle = '#0d1117';
+    nctx.fillRect(0, 0, nextCanvas.width, nextCanvas.height);
+    if (!st.bag.length || st.phase === 'idle') return;
+    const t = st.bag[0];
+    const cells = SHAPES[t];
+    const xs = cells.map((c) => c[0]), ys = cells.map((c) => c[1]);
+    const w = Math.max(...xs) - Math.min(...xs) + 1, h = Math.max(...ys) - Math.min(...ys) + 1;
+    const size = 22;
+    const ox = (nextCanvas.width - w * size) / 2 - Math.min(...xs) * size;
+    const oy = (nextCanvas.height - h * size) / 2 - Math.min(...ys) * size;
+    const saved = ctx;
+    cells.forEach(([x, y]) => {
+      const px = ox + x * size, py = oy + y * size, s = size - 2;
+      nctx.save();
+      nctx.shadowColor = COLORS[t];
+      nctx.shadowBlur = 8;
+      const g = nctx.createLinearGradient(px, py, px, py + s);
+      g.addColorStop(0, mix(COLORS[t], 0.3));
+      g.addColorStop(1, mix(COLORS[t], -0.35));
+      nctx.fillStyle = g;
+      rr(nctx, px + 1, py + 1, s, s, 3);
+      nctx.fill();
+      nctx.restore();
+    });
+    void saved;
+  }
   function draw() {
-    ctx.fillStyle = '#18181b'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    st.grid.forEach((row, y) => row.forEach((c, x) => {
-      if (c) { ctx.fillStyle = c; ctx.fillRect(x * C + 1, y * C + 1, C - 2, C - 2); }
-    }));
+    drawGrid();
+    st.grid.forEach((row, y) => row.forEach((c, x) => { if (c) drawBlock(x * C, y * C, c); }));
     if (st.piece) {
-      ctx.fillStyle = COLORS[st.piece.t];
-      st.piece.cells.forEach(([x, y]) => ctx.fillRect((st.piece.x + x) * C + 1, (st.piece.y + y) * C + 1, C - 2, C - 2));
+      const gy = ghostY();
+      st.piece.cells.forEach(([x, y]) => drawGhost((st.piece.x + x) * C, (gy + y) * C, COLORS[st.piece.t]));
+      st.piece.cells.forEach(([x, y]) => drawBlock((st.piece.x + x) * C, (st.piece.y + y) * C, COLORS[st.piece.t]));
     }
     if (st.phase === 'paused' || st.phase === 'over' || st.phase === 'idle') {
-      ctx.fillStyle = 'rgba(18,18,20,0.75)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#e4e4e7'; ctx.textAlign = 'center'; ctx.font = '16px Inter, sans-serif';
-      ctx.fillText(st.phase === 'over' ? 'Game over. Space to restart' : st.phase === 'paused' ? 'Paused (P)' : 'Space to start', 150, 300);
+      ctx.fillStyle = 'rgba(13,17,23,0.82)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#e6edf3';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 20px ' + FONT;
+      const title = st.phase === 'over' ? '游戏结束' : st.phase === 'paused' ? '已暂停' : '俄罗斯方块';
+      const sub = st.phase === 'over' ? '按空格键重新开始' : st.phase === 'paused' ? '按 P 键继续' : '按空格键开始';
+      ctx.fillText(title, canvas.width / 2, canvas.height / 2 - 14);
+      ctx.font = '14px ' + FONT;
+      ctx.fillStyle = '#8b949e';
+      ctx.fillText(sub, canvas.width / 2, canvas.height / 2 + 16);
     }
-    document.getElementById('score').textContent = 'Score ' + st.score + ' · Lines ' + st.lines;
+    document.getElementById('score').textContent = String(st.score);
+    document.getElementById('lines').textContent = String(st.lines);
+    document.getElementById('level').textContent = String(level());
+    document.getElementById('combo').textContent = st.lastClear >= 2 ? '本次消除 ' + st.lastClear + ' 行，连击加分！' : '';
+    drawNext();
   }
   function resetEmpty() { st.grid = Array.from({ length: H }, () => Array(W).fill(null)); }
 
@@ -109,9 +226,9 @@
     document.getElementById('room-label').textContent = m.room.name;
     document.getElementById('dot').classList.add('on');
   });
-  bus.on('open', () => { document.getElementById('status').textContent = 'Connected'; });
-  bus.on('close', () => { document.getElementById('status').textContent = 'Reconnecting'; });
-  bus.connect().catch(() => { document.getElementById('status').textContent = 'Offline'; });
+  bus.on('open', () => { document.getElementById('status').textContent = '已连接'; });
+  bus.on('close', () => { document.getElementById('status').textContent = '重连中'; });
+  bus.connect().catch(() => { document.getElementById('status').textContent = '离线'; });
   resetEmpty();
   draw();
 })();

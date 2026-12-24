@@ -1,14 +1,43 @@
 <!doctype html>
-<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Snake</title>
-<link rel='stylesheet' href='../shared.css'></head>
+<html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>贪吃蛇 · 局域网游戏大厅</title>
+<link rel='stylesheet' href='../shared.css'>
+<style>
+  body { background: #121214; }
+  canvas#board {
+    background: #121214; border-color: #27272a;
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.12), 0 0 30px rgba(16, 185, 129, 0.08);
+  }
+  .float-panel {
+    background: linear-gradient(rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.01));
+    border: 1px solid rgba(113, 113, 122, 0.35); border-radius: 10px;
+    padding: 12px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+  }
+  .stat-label { font-size: 11px; color: #71717a; }
+  .stat-value { font-size: 20px; font-weight: 700; color: #f4f4f5; font-variant-numeric: tabular-nums; }
+  .stat-value.green { color: #34d399; text-shadow: 0 0 10px rgba(52, 211, 153, 0.4); }
+  .stat-value.amber { color: #fbbf24; }
+  .tip { font-size: 12px; color: #71717a; line-height: 1.7; }
+  .tip kbd {
+    font: inherit; font-size: 11px; color: #d4d4d8; background: #18181b;
+    border: 1px solid #3f3f46; border-bottom-width: 2px; border-radius: 4px; padding: 0 5px;
+  }
+  .status-line { font-weight: 600; color: #e4e4e7; min-height: 20px; }
+</style></head>
 <body>
-<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>连接中</span></header>
 <div class='wrap'>
   <canvas id='board' width='560' height='560'></canvas>
   <aside>
-    <div><span id='dot' class='dot'></span><span id='room-label'>Local practice</span></div>
-    <div id='score' class='muted'>Score 0</div>
-    <div class='muted'>Arrow keys or WASD to steer. Space to restart.</div>
+    <div><span id='dot' class='dot'></span><span id='room-label'>本地练习</span></div>
+    <div class='float-panel'>
+      <div><div class='stat-label'>得分</div><div id='score' class='stat-value green'>0</div></div>
+      <div><div class='stat-label'>长度</div><div id='length' class='stat-value'>3</div></div>
+      <div><div class='stat-label'>最高分</div><div id='high' class='stat-value amber'>0</div></div>
+      <div><div class='stat-label'>速度</div><div id='speed' class='stat-value'>8 格/秒</div></div>
+    </div>
+    <div id='tip' class='status-line'>按空格键开始</div>
+    <div class='tip'>方向键或 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 控制方向。<br>空格键开始或重新开始。</div>
   </aside>
 </div>
 <script src='../../sdk.js'></script>

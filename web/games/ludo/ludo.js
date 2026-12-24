@@ -1,10 +1,11 @@
+/* 飞行棋：四色棋盘，掷骰子、选择飞机、跳板与撞机规则，状态通过房间同步。 */
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
   const canvas = $('board');
   const ctx = canvas.getContext('2d');
   const CELL = canvas.width / 15;
-  const NAMES = ['Red', 'Yellow', 'Blue', 'Green'];
+  const NAMES = ['红方', '黄方', '蓝方', '绿方'];
   const HEX = ['#ef4444', '#facc15', '#3b82f6', '#22c55e'];
   const SEAT_COLORS = { 2: [0, 2], 3: [0, 1, 2], 4: [0, 1, 2, 3] };
   const RING = [
@@ -22,11 +23,17 @@
   const QUAD = [[9, 9], [0, 9], [0, 0], [9, 0]];
   const BASE = QUAD.map(([x, y]) => [x + 2.5, y + 2.5]);
   const BASE_OFF = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
-  const PLANE = [
-    [0, -1], [0.15, -0.6], [0.15, -0.1], [0.9, 0.25], [0.9, 0.45], [0.15, 0.25], [0.15, 0.8],
-    [0.45, 1.0], [0.45, 1.1], [0, 1.0], [-0.45, 1.1], [-0.45, 1.0], [-0.15, 0.8], [-0.15, 0.25],
-    [-0.9, 0.45], [-0.9, 0.25], [-0.15, -0.1], [-0.15, -0.6],
-  ];
+  const FONT = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
+  const ERRORS = {
+    'room is full': '房间已满',
+    'room not found': '房间不存在',
+    'not in a room': '尚未加入房间',
+    'target not in room': '目标玩家不在房间内',
+    'unknown game': '未知游戏',
+    'unknown message type': '未知消息类型',
+    'invalid JSON': '消息格式错误',
+    'expected a JSON object': '消息格式错误',
+  };
   const bus = GameBus.fromLocation('ludo');
 
   let room = null;
@@ -35,6 +42,15 @@
   let state = null;
   let busy = false;
   let lastKey = '';
+
+  // 颜色混合：t > 0 向白色提亮，t < 0 向黑色压暗
+  function mix(hex, t) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const target = t < 0 ? 0 : 255, p = Math.abs(t);
+    const m = (v) => Math.round(v + (target - v) * p);
+    return 'rgb(' + m(r) + ',' + m(g) + ',' + m(b) + ')';
+  }
 
   function face(v) {
     return v ? String.fromCharCode(0x2680 + v - 1) : '-';
@@ -64,7 +80,7 @@
       pieces: [0, 1, 2, 3].map(() => [-1, -1, -1, -1]),
       winner: -1,
       seq: 0,
-      msg: NAMES[colors[0]] + ' to roll',
+      msg: NAMES[colors[0]] + '待掷骰子',
     };
   }
 
@@ -107,7 +123,7 @@
   function passTurn(st) {
     st.turn = nextColor(st);
     st.stage = 'roll';
-    st.msg = NAMES[st.turn] + ' to roll';
+    st.msg = NAMES[st.turn] + '待掷骰子';
   }
 
   function applyMove(st, i) {
@@ -118,7 +134,7 @@
     let note = '';
     if (np <= 50 && PADS[np] !== undefined) {
       np = PADS[np];
-      note += ' used a jump pad';
+      note += '，踩中跳板';
     }
     st.pieces[c][i] = np;
     if (np <= 50) {
@@ -129,7 +145,7 @@
           st.pieces[d].forEach((q, j) => {
             if (q >= 0 && q <= 50 && (START[d] + q) % 52 === g) {
               st.pieces[d][j] = -1;
-              note += ' crashed a ' + NAMES[d] + ' plane';
+              note += '，撞落了' + NAMES[d] + '的飞机';
             }
           });
         });
@@ -138,16 +154,16 @@
     if (done(st, c)) {
       st.stage = 'over';
       st.winner = c;
-      st.msg = NAMES[c] + ' wins!';
+      st.msg = NAMES[c] + '获胜！';
       return;
     }
     st.stage = 'roll';
     const again = roll === 6 || np === HOME;
     if (again) {
-      st.msg = NAMES[c] + ' moved' + note + ' and rolls again';
+      st.msg = NAMES[c] + '移动了飞机' + note + '，再掷一次';
     } else {
       st.turn = nextColor(st);
-      st.msg = NAMES[c] + ' moved' + note + '. ' + NAMES[st.turn] + ' to roll';
+      st.msg = NAMES[c] + '移动了飞机' + note + '。轮到' + NAMES[st.turn] + '掷骰子';
     }
   }
 
@@ -163,26 +179,44 @@
     return [(x + 0.5 + dx) * CELL, (y + 0.5 + dy) * CELL];
   }
 
-  function drawPlane(x, y, size, hex, glow) {
+  // 圆形棋子：投影、径向斜面、高光与白色描边；可走时外发光
+  function drawToken(x, y, c, glow) {
+    const r = CELL * 0.3;
     ctx.save();
-    ctx.translate(x, y);
-    ctx.beginPath();
-    PLANE.forEach(([px, py], k) => {
-      if (k === 0) ctx.moveTo(px * size, py * size);
-      else ctx.lineTo(px * size, py * size);
-    });
-    ctx.closePath();
-    if (glow) {
-      ctx.shadowColor = '#f4f4f5';
-      ctx.shadowBlur = 10;
-    }
-    ctx.fillStyle = hex;
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 3;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = HEX[c];
     ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.lineWidth = 1.2;
-    ctx.strokeStyle = '#0f172a';
-    ctx.stroke();
     ctx.restore();
+
+    const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+    g.addColorStop(0, mix(HEX[c], 0.55));
+    g.addColorStop(0.55, HEX[c]);
+    g.addColorStop(1, mix(HEX[c], -0.4));
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = g; ctx.fill();
+
+    ctx.beginPath(); ctx.arc(x, y, r - 1, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.lineWidth = 1.5; ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(x - r * 0.35, y - r * 0.42, r * 0.32, r * 0.18, -0.6, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fill();
+
+    if (glow) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(x, y, r + 3, 0, Math.PI * 2);
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 2;
+      ctx.shadowColor = 'rgba(56,189,248,0.9)';
+      ctx.shadowBlur = 12;
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   function tile(x, y, fill, alpha) {
@@ -192,24 +226,41 @@
     ctx.globalAlpha = 1;
   }
 
+  // 蓝图风格的棋盘：细网格、跑道式轨道、四色停机区
   function drawBoard(st) {
-    ctx.fillStyle = '#0b1120';
+    ctx.fillStyle = '#070d1a';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = 'rgba(56,189,248,0.05)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= 15; i++) {
+      ctx.moveTo(i * CELL + 0.5, 0); ctx.lineTo(i * CELL + 0.5, canvas.height);
+      ctx.moveTo(0, i * CELL + 0.5); ctx.lineTo(canvas.width, i * CELL + 0.5);
+    }
+    ctx.stroke();
+
     const used = st ? st.colors : [0, 1, 2, 3];
     QUAD.forEach(([x, y], c) => {
       if (!used.includes(c)) return;
-      ctx.globalAlpha = 0.14;
+      ctx.globalAlpha = 0.16;
       ctx.fillStyle = HEX[c];
       ctx.fillRect(x * CELL, y * CELL, 6 * CELL, 6 * CELL);
       ctx.globalAlpha = 1;
+      const isTurn = st && st.turn === c && st.stage !== 'over';
       ctx.strokeStyle = HEX[c];
-      ctx.lineWidth = 2;
+      ctx.lineWidth = isTurn ? 3 : 1.5;
       ctx.strokeRect(x * CELL + 2, y * CELL + 2, 6 * CELL - 4, 6 * CELL - 4);
     });
-    RING.forEach(([x, y]) => tile(x, y, '#334155'));
+
+    RING.forEach(([x, y]) => {
+      tile(x, y, '#0f1b2d');
+      ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x * CELL + 1.5, y * CELL + 1.5, CELL - 3, CELL - 3);
+    });
     START.forEach((g, c) => {
       const [x, y] = RING[g];
-      tile(x, y, HEX[c], 0.75);
+      tile(x, y, HEX[c], 0.8);
     });
     Object.keys(PADS).forEach((r) => {
       used.forEach((c) => {
@@ -218,6 +269,9 @@
         const cx = (x + 0.5) * CELL;
         const cy = (y + 0.5) * CELL;
         const s = CELL * 0.26;
+        ctx.save();
+        ctx.shadowColor = HEX[c];
+        ctx.shadowBlur = 8;
         ctx.fillStyle = HEX[c];
         ctx.beginPath();
         ctx.moveTo(cx, cy - s);
@@ -226,18 +280,23 @@
         ctx.lineTo(cx - s, cy);
         ctx.closePath();
         ctx.fill();
+        ctx.restore();
       });
     });
     used.forEach((c) => {
       for (let k = 0; k < 5; k++) {
         const [x, y] = laneCell(c, k);
-        tile(x, y, HEX[c], 0.55);
+        tile(x, y, HEX[c], 0.5);
       }
     });
+
     const x0 = 6 * CELL;
     const y0 = 6 * CELL;
     const w = 3 * CELL;
-    ctx.fillStyle = '#0f172a';
+    const cg = ctx.createLinearGradient(x0, y0, x0 + w, y0 + w);
+    cg.addColorStop(0, '#111c2e');
+    cg.addColorStop(1, '#0b1322');
+    ctx.fillStyle = cg;
     ctx.fillRect(x0, y0, w, w);
     const mid = [x0 + w / 2, y0 + w / 2];
     const tris = [
@@ -256,6 +315,9 @@
       ctx.closePath();
       ctx.fill();
     });
+    ctx.strokeStyle = 'rgba(224,242,254,0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, w - 1);
   }
 
   function drawTokens(st) {
@@ -264,7 +326,7 @@
     st.colors.forEach((c) => {
       st.pieces[c].forEach((p, i) => {
         const [x, y] = pieceXY(c, i, p);
-        drawPlane(x, y, CELL * 0.3, HEX[c], c === st.turn && legal.includes(i));
+        drawToken(x, y, c, c === st.turn && legal.includes(i));
       });
     });
   }
@@ -282,20 +344,20 @@
     $('dice').classList.toggle('rolling', busy);
     $('roll').disabled = !(mine && state.stage === 'roll');
     $('reset').hidden = !(state && state.stage === 'over' && members.length && members[0].id === me);
-    $('room-label').textContent = room ? room.name : 'No room';
+    $('room-label').textContent = room ? room.name : '未加入房间';
     $('dot').className = 'dot' + (room ? ' on' : '');
     if (!room) {
-      $('turn').textContent = 'Join or create a room from the lobby';
+      $('turn').textContent = '请先在大厅加入或创建房间';
     } else if (members.length < 2) {
-      $('turn').textContent = 'Waiting for at least 2 players';
+      $('turn').textContent = '等待至少 2 名玩家';
     } else if (!state) {
-      $('turn').textContent = 'Starting';
+      $('turn').textContent = '正在开始';
     } else if (state.stage === 'over') {
-      $('turn').textContent = NAMES[state.winner] + ' wins the game';
+      $('turn').textContent = NAMES[state.winner] + '赢得本局';
     } else {
-      $('turn').textContent = NAMES[state.turn] + (mine ? ' (you) to act' : ' to act');
+      $('turn').textContent = NAMES[state.turn] + (mine ? '（你）行动中' : '行动中');
     }
-    $('hint').textContent = mustMove ? 'Click a highlighted plane to move it' : (mine && state && state.stage === 'roll' ? 'Roll the dice' : '');
+    $('hint').textContent = mustMove ? '点击高亮的飞机进行移动' : (mine && state && state.stage === 'roll' ? '请掷骰子' : '');
     $('log').textContent = state ? state.msg : '';
     const seats = $('seats');
     seats.textContent = '';
@@ -306,10 +368,11 @@
         const sw = document.createElement('span');
         sw.className = 'swatch';
         sw.style.background = HEX[c];
+        sw.style.color = HEX[c];
         const label = document.createElement('span');
-        const who = members[seat] ? members[seat].name + (members[seat].id === me ? ' (you)' : '') : 'open';
+        const who = members[seat] ? members[seat].name + (members[seat].id === me ? '（你）' : '') : '空位';
         const finished = state.pieces[c].filter((p) => p === HOME).length;
-        label.textContent = NAMES[c] + ': ' + who + ', ' + finished + '/4 home';
+        label.textContent = NAMES[c] + '：' + who + '，已到达 ' + finished + '/4';
         li.append(sw, label);
         seats.append(li);
       });
@@ -339,13 +402,13 @@
       st.dice = 1 + Math.floor(Math.random() * 6);
       const legal = legalMoves(st);
       if (legal.length === 0) {
-        st.msg = NAMES[st.turn] + ' rolled ' + st.dice + ' and cannot move';
+        st.msg = NAMES[st.turn] + '掷出 ' + st.dice + ' 点，无法移动';
         passTurn(st);
       } else if (legal.length === 1) {
         applyMove(st, legal[0]);
       } else {
         st.stage = 'move';
-        st.msg = NAMES[st.turn] + ' rolled ' + st.dice + '. Choose a plane';
+        st.msg = NAMES[st.turn] + '掷出 ' + st.dice + ' 点，请选择一架飞机';
       }
       commit(st);
     }, 60);
@@ -404,13 +467,13 @@
   });
   canvas.addEventListener('click', onCanvasClick);
 
-  bus.on('open', () => { $('status').textContent = 'Connected'; $('dot').className = 'dot on'; });
-  bus.on('close', () => { $('status').textContent = 'Reconnecting'; $('dot').className = 'dot'; });
+  bus.on('open', () => { $('status').textContent = '已连接'; $('dot').className = 'dot on'; });
+  bus.on('close', () => { $('status').textContent = '重连中'; $('dot').className = 'dot'; });
   bus.on('room_joined', (m) => {
     room = m.room;
     me = m.you;
     members = room.members;
-    $('status').textContent = 'In room';
+    $('status').textContent = '已在房间中';
     bootstrap();
   });
   bus.on('room_updated', (m) => {
@@ -425,7 +488,7 @@
     lastKey = '';
     render();
   });
-  bus.on('error', (m) => { $('hint').textContent = m.message; });
+  bus.on('error', (m) => { $('hint').textContent = ERRORS[m.message] || '操作失败，请稍后重试'; });
   bus.on('relay', (m) => {
     const d = m.data;
     if (!d || d.t !== 'sync' || !d.state) return;
@@ -435,6 +498,6 @@
   });
 
   render();
-  bus.connect().catch(() => { $('status').textContent = 'Offline'; });
+  bus.connect().catch(() => { $('status').textContent = '离线'; });
   bus.raw({ type: 'list_rooms' });
 })();

@@ -1,17 +1,17 @@
 <!doctype html>
-<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Aeroplane Chess</title>
+<html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>飞行棋 · 局域网游戏大厅</title>
 <link rel='stylesheet' href='../shared.css'><link rel='stylesheet' href='ludo.css'></head>
 <body>
-<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>连接中</span></header>
 <div class='wrap'>
   <canvas id='board' width='600' height='600'></canvas>
   <aside>
-    <div><span id='dot' class='dot'></span><span id='room-label'>No room</span></div>
+    <div><span id='dot' class='dot'></span><span id='room-label'>未加入房间</span></div>
     <div id='turn' class='turn'></div>
-    <div class='dice-row'><span id='dice' class='dice'>-</span><button id='roll' class='btn btn-primary' disabled>Roll dice</button></div>
+    <div class='dice-row'><span id='dice' class='dice'>-</span><button id='roll' class='btn btn-primary' disabled>掷骰子</button></div>
     <ul id='seats' class='seats'></ul>
     <div id='hint' class='muted'></div>
-    <button id='reset' class='btn' hidden>New game</button>
+    <button id='reset' class='btn' hidden>新对局</button>
     <div id='log' class='muted'></div>
   </aside>
 </div>
