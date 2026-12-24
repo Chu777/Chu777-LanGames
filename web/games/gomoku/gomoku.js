@@ -2,8 +2,8 @@
 (function () {
   'use strict';
   const N = 15;
-  const PAD = 36;
-  const CELL = 34;
+  const PAD = 40;
+  const CELL = 44;
   const SIZE = PAD * 2 + CELL * (N - 1);
   const COLS = 'ABCDEFGHJKLMNOP';
   const STARS = [[3, 3], [11, 3], [3, 11], [11, 11], [7, 7]];
@@ -156,7 +156,7 @@
     ctx.stroke();
 
     ctx.fillStyle = 'rgba(74,47,20,0.8)';
-    ctx.font = '12px Inter, -apple-system, sans-serif';
+    ctx.font = '13px Inter, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let i = 0; i < N; i++) {
@@ -171,7 +171,7 @@
     STARS.forEach(([x, y]) => {
       const [cx, cy] = xy(x, y);
       ctx.beginPath();
-      ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
       ctx.fillStyle = '#4a2f14';
       ctx.fill();
     });
