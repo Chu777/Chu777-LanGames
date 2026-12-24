@@ -25,16 +25,16 @@ MAX_MESSAGE = 1 << 20
 CRLF = '\r\n'
 
 GAMES = {
-    'chess': 'Chinese Chess',
-    'gomoku': 'Gomoku',
-    'doudizhu': 'Dou Dizhu',
-    'guandan': 'Guandan',
-    'mahjong': 'Mahjong',
-    'tractor': 'Tractor',
-    'snake': 'Snake',
-    'tetris': 'Tetris',
-    'ludo': 'Aeroplane Chess',
-    'monopoly': 'Monopoly',
+    'chess': '中国象棋',
+    'gomoku': '五子棋',
+    'doudizhu': '斗地主',
+    'guandan': '掼蛋',
+    'mahjong': '四人麻将',
+    'tractor': '升级/拖拉机',
+    'snake': '贪吃蛇',
+    'tetris': '俄罗斯方块',
+    'ludo': '飞行棋',
+    'monopoly': '大富翁',
 }
 GAME_MAX_PLAYERS = {
     'chess': 2, 'gomoku': 2, 'doudizhu': 3, 'guandan': 4,
