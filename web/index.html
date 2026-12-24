@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang='en'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>LAN Game Lobby</title>
+<link rel='stylesheet' href='lobby.css'>
+</head>
+<body>
+<header class='topbar'>
+  <div class='brand'><span class='mark'></span><span>LAN Lobby</span></div>
+  <div class='status'><span id='conn-dot' class='dot dot-amber'></span><span id='conn-text'>Connecting</span></div>
+</header>
+<main class='shell'>
+  <section class='toolbar glass'>
+    <label class='field'><span>Callsign</span><input id='name' maxlength='24' placeholder='Your name' autocomplete='off'></label>
+    <div class='stats'><span id='room-count'>0 rooms</span><span id='player-count'>0 players</span></div>
+    <button id='open-create' class='btn btn-primary'>Create room</button>
+  </section>
+  <section id='rooms' class='rooms'></section>
+  <p id='empty' class='empty' hidden>No active rooms. Create one and share the LAN address.</p>
+</main>
+<div id='modal' class='modal' hidden>
+  <form id='create-form' class='panel glass'>
+    <h2>Create room</h2>
+    <label class='field'><span>Game</span><select id='game' name='game'></select></label>
+    <label class='field'><span>Table name</span><input id='room-name' maxlength='40' placeholder='Optional'></label>
+    <label class='field'><span>Max players</span><select id='max-players'></select></label>
+    <div class='actions'>
+      <button type='button' id='cancel' class='btn'>Cancel</button>
+      <button type='submit' class='btn btn-primary'>Create</button>
+    </div>
+  </form>
+</div>
+<script src='sdk.js'></script>
+<script src='lobby.js'></script>
+</body>
+</html>
