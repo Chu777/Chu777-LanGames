@@ -1,14 +1,22 @@
 <!doctype html>
-<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Chinese Chess</title>
+<html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>中国象棋 · LAN Game Lobby</title>
 <link rel='stylesheet' href='../shared.css'></head>
 <body>
-<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>连接中</span></header>
 <div class='wrap'>
   <canvas id='board' width='540' height='600'></canvas>
   <aside>
-    <div><span id='dot' class='dot'></span><span id='room-label'>No room</span></div>
+    <div><span id='dot' class='dot'></span><span id='room-label'>未加入房间</span></div>
     <div id='turn' class='muted'></div>
-    <button id='reset' class='btn'>New game</button>
+    <div id='side' class='muted'></div>
+    <button id='resign' class='btn'>认输</button>
+    <button id='undo' class='btn'>请求悔棋</button>
+    <div id='undo-box' class='undo-box' hidden>
+      <div>对方请求悔棋，是否同意？</div>
+      <button id='undo-yes' class='btn'>同意</button>
+      <button id='undo-no' class='btn'>拒绝</button>
+    </div>
+    <button id='reset' class='btn' hidden>新对局</button>
     <div id='log' class='muted'></div>
   </aside>
 </div>

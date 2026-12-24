@@ -5,15 +5,26 @@
   const savedName = localStorage.getItem('lobby.name') || '';
   nameInput.value = savedName;
 
+  const GAME_NAMES = {
+    chess: '中国象棋', gomoku: '五子棋', doudizhu: '斗地主', guandan: '掼蛋', mahjong: '四人麻将',
+    tractor: '升级（拖拉机）', snake: '贪吃蛇', tetris: '俄罗斯方块', ludo: '飞行棋', monopoly: '大富翁',
+  };
   const GAME_HINTS = {
-    ludo: 'Aeroplane Chess: 2 to 4 players. Roll a 6 to take off, jump on same-color pads, crash rivals back to the hangar.',
-    monopoly: 'Monopoly: 2 to 4 players. Buy, build houses, collect rent, and bankrupt rivals to win.',
+    chess: '中国象棋：2 人对弈。支持认输与请求悔棋，对局结束后可开新局。',
+    doudizhu: '斗地主：3 人。叫分决定地主，手牌只有自己可见。',
+    mahjong: '四人麻将：4 人。弃牌池公开显示，点击自己手牌中的牌即可打出。',
+    ludo: '飞行棋：2 至 4 人。掷出 6 才能起飞，踩到对手会把对方送回机库。',
+    monopoly: '大富翁：2 至 4 人。买地、建房、收租，把对手逼到破产即可获胜。',
   };
 
   const bus = new GameBus({ name: savedName });
   let games = {};
   let maxByGame = {};
   let rooms = [];
+
+  function gameName(id, fallback) {
+    return GAME_NAMES[id] || fallback || id;
+  }
 
   function setConn(ok, text) {
     $('conn-dot').className = 'dot ' + (ok ? 'dot-emerald' : 'dot-amber');
@@ -34,9 +45,9 @@
       const meta = document.createElement('div');
       meta.className = 'meta';
       const g = document.createElement('span');
-      g.textContent = room.game_name;
+      g.textContent = gameName(room.game, room.game_name);
       const c = document.createElement('span');
-      c.textContent = room.count + ' / ' + room.max_players + (full ? ' full' : '');
+      c.textContent = room.count + ' / ' + room.max_players + ' 人' + (full ? '（已满）' : '');
       meta.append(g, c);
 
       const bar = document.createElement('div');
@@ -47,7 +58,7 @@
 
       const btn = document.createElement('button');
       btn.className = 'btn';
-      btn.textContent = full ? 'Full' : 'Join';
+      btn.textContent = full ? '已满' : '加入';
       btn.disabled = full;
       btn.addEventListener('click', () => {
         location.href = '/games/' + encodeURIComponent(room.game) + '/?room=' + encodeURIComponent(room.id);
@@ -56,9 +67,9 @@
       card.append(h, meta, bar, btn);
       box.append(card);
     });
-    $('room-count').textContent = rooms.length + (rooms.length === 1 ? ' room' : ' rooms');
+    $('room-count').textContent = rooms.length + ' 个房间';
     const players = rooms.reduce((sum, r) => sum + r.count, 0);
-    $('player-count').textContent = players + (players === 1 ? ' player' : ' players');
+    $('player-count').textContent = players + ' 人在线';
     $('empty').hidden = rooms.length > 0;
   }
 
@@ -66,7 +77,7 @@
     const sel = $('max-players');
     sel.textContent = '';
     const cap = maxByGame[$('game').value] || 2;
-    for (let n = 2; n <= cap; n++) sel.append(new Option(n + ' players', String(n)));
+    for (let n = 2; n <= cap; n++) sel.append(new Option(n + ' 人', String(n)));
     sel.value = String(cap);
   }
 
@@ -77,7 +88,7 @@
   function fillCreateForm() {
     const sel = $('game');
     sel.textContent = '';
-    Object.entries(games).forEach(([id, label]) => sel.append(new Option(label, id)));
+    Object.entries(games).forEach(([id, label]) => sel.append(new Option(gameName(id, label), id)));
     updateMax();
     updateHint();
   }
@@ -108,8 +119,8 @@
     bus.raw({ type: 'hello', name: v });
   });
 
-  bus.on('open', () => setConn(true, 'Connected'));
-  bus.on('close', () => setConn(false, 'Reconnecting'));
+  bus.on('open', () => setConn(true, '已连接'));
+  bus.on('close', () => setConn(false, '重连中'));
   bus.on('welcome', (m) => {
     games = m.games;
     maxByGame = m.max_players;
@@ -119,5 +130,5 @@
     rooms = m.rooms;
     renderRooms();
   });
-  bus.connect().catch(() => setConn(false, 'Offline'));
+  bus.connect().catch(() => setConn(false, '离线'));
 })();

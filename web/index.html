@@ -1,35 +1,35 @@
 <!doctype html>
-<html lang='en'>
+<html lang='zh-CN'>
 <head>
 <meta charset='utf-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
-<title>LAN Game Lobby</title>
+<title>局域网游戏大厅 · LAN Game Lobby</title>
 <link rel='stylesheet' href='lobby.css'>
 </head>
 <body>
 <header class='topbar'>
-  <div class='brand'><span class='mark'></span><span>LAN Lobby</span></div>
-  <div class='status'><span id='conn-dot' class='dot dot-amber'></span><span id='conn-text'>Connecting</span></div>
+  <div class='brand'><span class='mark'></span><span>局域网游戏大厅</span></div>
+  <div class='status'><span id='conn-dot' class='dot dot-amber'></span><span id='conn-text'>连接中</span></div>
 </header>
 <main class='shell'>
   <section class='toolbar glass'>
-    <label class='field'><span>Callsign</span><input id='name' maxlength='24' placeholder='Your name' autocomplete='off'></label>
-    <div class='stats'><span id='room-count'>0 rooms</span><span id='player-count'>0 players</span></div>
-    <button id='open-create' class='btn btn-primary'>Create room</button>
+    <label class='field'><span>昵称</span><input id='name' maxlength='24' placeholder='输入你的昵称' autocomplete='off'></label>
+    <div class='stats'><span id='room-count'>0 个房间</span><span id='player-count'>0 人在线</span></div>
+    <button id='open-create' class='btn btn-primary'>创建房间</button>
   </section>
   <section id='rooms' class='rooms'></section>
-  <p id='empty' class='empty' hidden>No active rooms. Create one and share the LAN address.</p>
+  <p id='empty' class='empty' hidden>暂无房间。创建一个房间，把局域网地址分享给朋友即可。</p>
 </main>
 <div id='modal' class='modal' hidden>
   <form id='create-form' class='panel glass'>
-    <h2>Create room</h2>
-    <label class='field'><span>Game</span><select id='game' name='game'></select></label>
+    <h2>创建房间</h2>
+    <label class='field'><span>游戏</span><select id='game' name='game'></select></label>
     <p id='game-hint' class='hint'></p>
-    <label class='field'><span>Table name</span><input id='room-name' maxlength='40' placeholder='Optional'></label>
-    <label class='field'><span>Max players</span><select id='max-players'></select></label>
+    <label class='field'><span>桌名</span><input id='room-name' maxlength='40' placeholder='可不填'></label>
+    <label class='field'><span>人数上限</span><select id='max-players'></select></label>
     <div class='actions'>
-      <button type='button' id='cancel' class='btn'>Cancel</button>
-      <button type='submit' class='btn btn-primary'>Create</button>
+      <button type='button' id='cancel' class='btn'>取消</button>
+      <button type='submit' class='btn btn-primary'>创建</button>
     </div>
   </form>
 </div>
