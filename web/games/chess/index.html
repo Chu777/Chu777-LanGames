@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Chinese Chess</title>
+<link rel='stylesheet' href='../shared.css'></head>
+<body>
+<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<div class='wrap'>
+  <canvas id='board' width='540' height='600'></canvas>
+  <aside>
+    <div><span id='dot' class='dot'></span><span id='room-label'>No room</span></div>
+    <div id='turn' class='muted'></div>
+    <button id='reset' class='btn'>New game</button>
+    <div id='log' class='muted'></div>
+  </aside>
+</div>
+<script src='../../sdk.js'></script>
+<script src='xiangqi.js'></script>
+<script src='game.js'></script>
+</body></html>

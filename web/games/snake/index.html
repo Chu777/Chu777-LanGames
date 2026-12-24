@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Snake</title>
+<link rel='stylesheet' href='../shared.css'></head>
+<body>
+<header><a href='/'>&larr; Lobby</a><span id='status' class='muted'>Connecting</span></header>
+<div class='wrap'>
+  <canvas id='board' width='560' height='560'></canvas>
+  <aside>
+    <div><span id='dot' class='dot'></span><span id='room-label'>Local practice</span></div>
+    <div id='score' class='muted'>Score 0</div>
+    <div class='muted'>Arrow keys or WASD to steer. Space to restart.</div>
+  </aside>
+</div>
+<script src='../../sdk.js'></script>
+<script src='snake.js'></script>
+</body></html>
