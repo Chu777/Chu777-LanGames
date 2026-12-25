@@ -14,18 +14,29 @@
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   }
   #phase { color: #fde68a; font-weight: 600; }
+  #msg { color: #d6e5dc; font-size: 13px; min-height: 1.4em; }
+  #seatinfo { font-size: 12px; color: #a8c7b5; line-height: 1.6; }
   .hint { font-size: 12px; color: #a8c7b5; line-height: 1.7; }
   .legend-title { font-size: 12px; color: #a8c7b5; }
   .legend { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; color: #d6e5dc; }
   .legend span { border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 999px; padding: 1px 8px; background: rgba(0, 0, 0, 0.25); }
+  .mj-btn { margin: 4px 4px 0 0; padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.35); color: #fef3c7; cursor: pointer; font-size: 14px; }
+  .mj-btn:hover { background: rgba(234,179,8,0.25); }
+  #start { margin-top: 8px; padding: 8px 14px; border-radius: 8px; border: 1px solid #eab308; background: rgba(234,179,8,0.2); color: #fde68a; cursor: pointer; }
+  #start[hidden] { display: none; }
 </style></head>
 <body>
 <header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>未开局</span></header>
 <div class='wrap'>
-  <canvas id='board' width='720' height='420'></canvas>
+  <canvas id='board' width='960' height='640'></canvas>
   <aside>
     <div id='phase' class='muted'></div>
-    <div class='hint'>点击牌墙区域开局或摸牌；出牌时点击自己手牌中的牌即可打出。弃牌池公开显示在中央，最近一张弃牌以金色边框高亮。</div>
+    <div id='msg'></div>
+    <div id='seatinfo'></div>
+    <button id='start' type='button' hidden>开局发牌</button>
+    <div class='hint'>满 4 人入座后，东家（房主）点击“开局发牌”。手牌仅自己可见，弃牌、副露全员可见。出牌时点击自己手牌即可打出；他人打牌时出现吃、碰、杠、胡、过按钮。</div>
+    <div id='claim-actions'></div>
+    <div id='self-actions'></div>
     <div class='legend-title'>牌型</div>
     <div class='legend'><span>萬 万子</span><span>筒 筒子</span><span>索 索子</span><span>東南西北 风牌</span><span>中發白 箭牌</span></div>
   </aside>
