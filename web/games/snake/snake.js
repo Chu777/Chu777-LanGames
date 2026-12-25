@@ -12,6 +12,13 @@
   const state = { phase: 'idle', snake: [], dir: [1, 0], pending: [], food: null, score: 0, high: 0 };
   let timer = null;
 
+  // 多人对战：每位玩家广播自己的蛇与食物，对手蛇以暗色绘制在同一棋盘上。
+  // 对手只用于展示，不参与本地碰撞判定；自己撞到任何蛇身或墙即结束。
+  const rivals = new Map(); // 玩家 id -> { name, snake, over }
+  let inRoom = false;
+  let myId = null;
+  let lastSent = 0;
+
   try { state.high = Number(localStorage.getItem(HIGH_KEY)) || 0; } catch (e) { state.high = 0; }
 
   function spawnFood() {
@@ -27,6 +34,15 @@
     clearInterval(timer);
     timer = setInterval(tick, 120);
     updateText();
+    broadcastSnake(true);
+  }
+
+  function broadcastSnake(force) {
+    if (!inRoom) return;
+    const now = Date.now();
+    if (!force && now - lastSent < 100) return;
+    lastSent = now;
+    bus.send({ kind: 'snake', snake: state.snake, food: state.food, score: state.score, over: state.phase === 'over' });
   }
 
   function recordHigh() {
@@ -42,17 +58,20 @@
     const head = [state.snake[0][0] + state.dir[0], state.snake[0][1] + state.dir[1]];
     const hitWall = head[0] < 0 || head[1] < 0 || head[0] >= G || head[1] >= G;
     const hitSelf = state.snake.some(([x, y]) => x === head[0] && y === head[1]);
-    if (hitWall || hitSelf) {
+    const hitRival = inRoom && [...rivals.values()].some((r) => !r.over && r.snake.some(([x, y]) => x === head[0] && y === head[1]));
+    if (hitWall || hitSelf || hitRival) {
       state.phase = 'over';
       clearInterval(timer);
       recordHigh();
       updateText();
+      broadcastSnake(true);
       return;
     }
     state.snake.unshift(head);
     if (head[0] === state.food[0] && head[1] === state.food[1]) { state.score += 10; recordHigh(); spawnFood(); }
     else state.snake.pop();
     updateText();
+    broadcastSnake(false);
   }
 
   function updateText() {
@@ -108,6 +127,26 @@
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
+  }
+
+  // 对手蛇：暗色、无头部眼睛，便于与自己区分
+  function drawRivals() {
+    rivals.forEach((r) => {
+      if (!r.snake || !r.snake.length) return;
+      ctx.save();
+      ctx.globalAlpha = r.over ? 0.25 : 0.5;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#a1a1aa';
+      ctx.lineWidth = S * 0.6;
+      ctx.beginPath();
+      r.snake.forEach((p, i) => {
+        const [cx, cy] = center(p);
+        if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+      });
+      ctx.stroke();
+      ctx.restore();
+    });
   }
 
   // 蛇身：从尾到头渐变，相邻段之间连线形成圆润的连续身体
@@ -173,6 +212,7 @@
   function frame(ts) {
     drawBackground();
     drawFood(ts);
+    drawRivals();
     drawSnake();
     drawHead();
     if (state.phase === 'idle') drawOverlay('贪吃蛇', '按空格键开始');
@@ -194,6 +234,20 @@
   bus.on('room_joined', (m) => {
     document.getElementById('room-label').textContent = m.room.name;
     document.getElementById('dot').classList.add('on');
+    inRoom = true;
+    myId = m.you;
+    const present = new Set((m.room.members || []).map((x) => x.id));
+    [...rivals.keys()].forEach((id) => { if (!present.has(id)) rivals.delete(id); });
+  });
+  bus.on('room_updated', (m) => {
+    const present = new Set((m.room.members || []).map((x) => x.id));
+    [...rivals.keys()].forEach((id) => { if (!present.has(id)) rivals.delete(id); });
+  });
+  bus.on('player_left', (m) => { rivals.delete(m.id); });
+  bus.on('relay', (m) => {
+    const d = m.data || {};
+    if (d.kind !== 'snake' || !m.from || m.from.id === myId) return;
+    rivals.set(m.from.id, { name: m.from.name, snake: d.snake || [], over: !!d.over });
   });
   bus.on('open', () => { document.getElementById('status').textContent = '已连接'; });
   bus.on('close', () => { document.getElementById('status').textContent = '重连中'; });
