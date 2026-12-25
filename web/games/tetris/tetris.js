@@ -59,21 +59,6 @@
     ctx.fillRect(x + s - 4, y + 2, 3, s - 4);
     ctx.restore();
   }
-  // 幽灵方块：只画半透明轮廓
-  function drawGhost(px, py, color) {
-    const s = C - 2, x = px + 1, y = py + 1;
-    ctx.save();
-    ctx.fillStyle = color;
-    ctx.globalAlpha = 0.12;
-    rr(ctx, x, y, s, s, 4);
-    ctx.fill();
-    ctx.globalAlpha = 0.55;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
-    rr(ctx, x + 1, y + 1, s - 2, s - 2, 4);
-    ctx.stroke();
-    ctx.restore();
-  }
 
   function refill() {
     const keys = Object.keys(SHAPES);
@@ -105,8 +90,9 @@
     st.speed = Math.max(120, 700 - st.lines * 30);
     spawn();
     restartTimer();
+    broadcast();
   }
-  function gameOver() { st.phase = 'over'; clearInterval(st.timer); st.piece = null; draw(); }
+  function gameOver() { st.phase = 'over'; clearInterval(st.timer); st.piece = null; broadcast(); draw(); }
   function restartTimer() {
     clearInterval(st.timer);
     if (st.phase === 'running') st.timer = setInterval(() => step(0, 1), st.speed);
@@ -129,12 +115,7 @@
   function start() {
     st.grid = Array.from({ length: H }, () => Array(W).fill(null));
     st.bag = []; st.score = 0; st.lines = 0; st.speed = 700; st.phase = 'running'; st.lastClear = 0;
-    spawn(); restartTimer(); draw();
-  }
-  function ghostY() {
-    let gy = st.piece.y;
-    while (!collide(st.piece.cells, st.piece.x, gy + 1)) gy++;
-    return gy;
+    spawn(); restartTimer(); draw(); broadcast();
   }
   function drawGrid() {
     ctx.fillStyle = '#0d1117';
@@ -177,8 +158,6 @@
     drawGrid();
     st.grid.forEach((row, y) => row.forEach((c, x) => { if (c) drawBlock(x * C, y * C, c); }));
     if (st.piece) {
-      const gy = ghostY();
-      st.piece.cells.forEach(([x, y]) => drawGhost((st.piece.x + x) * C, (gy + y) * C, COLORS[st.piece.t]));
       st.piece.cells.forEach(([x, y]) => drawBlock((st.piece.x + x) * C, (st.piece.y + y) * C, COLORS[st.piece.t]));
     }
     if (st.phase === 'paused' || st.phase === 'over' || st.phase === 'idle') {
@@ -203,6 +182,48 @@
   }
   function resetEmpty() { st.grid = Array.from({ length: H }, () => Array(W).fill(null)); }
 
+  // 对战同步：每位玩家在方块锁定、开局、结束时广播自己的棋盘与分数。
+  // 对手棋盘只用于展示，不参与本地判定。
+  const rivals = new Map(); // 玩家 id -> { name, grid, score, lines, over }
+  let inRoom = false;
+  let myId = null;
+  function broadcast() {
+    if (!inRoom) return;
+    bus.send({ kind: 'board', grid: st.grid, score: st.score, lines: st.lines, over: st.phase === 'over' });
+    renderRivals();
+  }
+  function renderRivals() {
+    const box = document.getElementById('rivals');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!inRoom) return;
+    rivals.forEach((r) => {
+      const card = document.createElement('div');
+      card.className = 'rival';
+      const title = document.createElement('div');
+      title.className = 'rival-name';
+      title.textContent = r.name + '  ' + r.score + ' 分 · ' + r.lines + ' 行' + (r.over ? ' · 已结束' : '');
+      const cv = document.createElement('canvas');
+      cv.width = W * 12; cv.height = H * 12;
+      const c2 = cv.getContext('2d');
+      c2.fillStyle = '#0d1117';
+      c2.fillRect(0, 0, cv.width, cv.height);
+      (r.grid || []).forEach((row, y) => row.forEach((col, x) => {
+        if (col) { c2.fillStyle = col; c2.fillRect(x * 12 + 1, y * 12 + 1, 10, 10); }
+      }));
+      card.append(title, cv);
+      box.append(card);
+    });
+  }
+  bus.on('relay', (m) => {
+    const d = m.data || {};
+    if (d.kind !== 'board' || !m.from) return;
+    const id = m.from.id;
+    if (id === myId) return;
+    rivals.set(id, { name: m.from.name, grid: d.grid, score: d.score, lines: d.lines, over: !!d.over });
+    renderRivals();
+  });
+
   window.addEventListener('keydown', (e) => {
     if (e.key === ' ') {
       e.preventDefault();
@@ -225,7 +246,19 @@
   bus.on('room_joined', (m) => {
     document.getElementById('room-label').textContent = m.room.name;
     document.getElementById('dot').classList.add('on');
+    inRoom = true;
+    myId = m.you;
+    // 只保留当前房间里仍在场的对手
+    const present = new Set((m.room.members || []).map((x) => x.id));
+    [...rivals.keys()].forEach((id) => { if (!present.has(id)) rivals.delete(id); });
+    renderRivals();
   });
+  bus.on('room_updated', (m) => {
+    const present = new Set((m.room.members || []).map((x) => x.id));
+    [...rivals.keys()].forEach((id) => { if (!present.has(id)) rivals.delete(id); });
+    renderRivals();
+  });
+  bus.on('player_left', (m) => { rivals.delete(m.id); renderRivals(); });
   bus.on('open', () => { document.getElementById('status').textContent = '已连接'; });
   bus.on('close', () => { document.getElementById('status').textContent = '重连中'; });
   bus.connect().catch(() => { document.getElementById('status').textContent = '离线'; });
