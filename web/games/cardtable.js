@@ -128,6 +128,11 @@
     return hand.slice().sort((a, b) => (valOf(b) - valOf(a)) || (SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit]));
   }
 
+  // 出牌区排序：按点数权重降序（大王、小王、2、A、K...3），同点数按花色排序。
+  function sortPlayed(cards) {
+    return cards.slice().sort((a, b) => (valOf(b) - valOf(a)) || (SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit]));
+  }
+
   function strip(c) { return { suit: c.suit, rank: c.rank }; }
 
   function faceEl(c, small) {
@@ -367,7 +372,7 @@
         else if (p.pass) row.append(h('span', 'chip pass', '不出'));
         else {
           const fan = h('div', 'fan');
-          p.cards.forEach((c) => fan.append(faceEl(c, true)));
+          sortPlayed(p.cards).forEach((c) => fan.append(faceEl(c, true)));
           row.append(fan, h('span', 'chip', TYPE_NAME[p.combo.type]));
         }
         center.append(row);
