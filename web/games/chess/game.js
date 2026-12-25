@@ -39,8 +39,13 @@
   let meId = null;
 
   const over = () => !!state.winner;
-  const px = (x) => PAD + x * CELL;
-  const py = (y) => PAD + y * CELL;
+  // 视角：黑方执子时整盘旋转 180 度，黑方在下、红方在上。
+  // 棋盘逻辑坐标 (x,y) 始终不变，只在绘制与点击换算时映射。
+  const flipped = () => mySide === 'b';
+  const vx = (x) => (flipped() ? 8 - x : x);
+  const vy = (y) => (flipped() ? 9 - y : y);
+  const px = (x) => PAD + vx(x) * CELL;
+  const py = (y) => PAD + vy(y) * CELL;
 
   // 整体背景：深色桌面 + 木质边框 + 棋盘木纹
   function drawBackground() {
@@ -213,7 +218,7 @@
       text = '轮到' + SIDE[state.turn] + '走子' + (state.check ? '（将军）' : '');
     }
     $('turn').textContent = text;
-    $('side').textContent = mySide ? '你执' + SIDE[mySide] : '旁观中';
+    $('side').textContent = mySide ? '你执' + SIDE[mySide] + (flipped() ? '（棋盘已翻转，你在下方）' : '（你在下方）') : '旁观中';
     $('room-label').textContent = roomName || '未加入房间';
     $('dot').classList.toggle('on', !!roomName);
     $('resign').disabled = !mySide || over();
@@ -227,9 +232,10 @@
   function toBoard(ev) {
     const rect = canvas.getBoundingClientRect();
     const sx = canvas.width / rect.width, sy = canvas.height / rect.height;
-    const x = Math.round((ev.clientX - rect.left) * sx / CELL - PAD / CELL);
-    const y = Math.round((ev.clientY - rect.top) * sy / CELL - PAD / CELL);
-    return Xiangqi.W > x && x >= 0 && y >= 0 && y < 10 ? [x, y] : null;
+    const vxp = Math.round((ev.clientX - rect.left) * sx / CELL - PAD / CELL);
+    const vyp = Math.round((ev.clientY - rect.top) * sy / CELL - PAD / CELL);
+    if (!(vxp >= 0 && vxp < 9 && vyp >= 0 && vyp < 10)) return null;
+    return flipped() ? [8 - vxp, 9 - vyp] : [vxp, vyp];
   }
 
   function applyMove(from, to, side) {
