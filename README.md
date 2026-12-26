@@ -25,6 +25,7 @@
 
 - 每个游戏的规则逻辑与界面分离：规则引擎为独立的纯逻辑文件，界面脚本只负责渲染与消息收发。
 - 已解耦的引擎文件包括 web/games/doudizhu/doudizhu_engine.js、web/games/tractor/tractor_engine.js、web/games/guandan/guandan_engine.js，以及麻将逻辑位于 web/games/mahjong/mahjong.js。
+- 诗词拼句竞速采用同样的分离方式：诗库 web/games/poetry_match/poems.js，规则引擎 web/games/poetry_match/poetry_engine.js，界面 web/games/poetry_match/poetry_match.js。
 - 牌类游戏的手牌通过私密消息单独发送给每位玩家，避免信息泄露。
 
 ### 5. 宿主权威与防死锁设计
@@ -102,6 +103,7 @@ server.py 支持 --port 命令行参数。端口的优先级为：--port 参数�
 | 大富翁 | web/games/monopoly | 2 至 4 人 | 投骰走格、买地建房、租金、机遇命运、入狱、破产判定 |
 | 贪吃蛇 | web/games/snake | 1 至 4 人 | 单人模式与多人同屏对战 |
 | 俄罗斯方块 | web/games/tetris | 1 至 4 人 | 单人模式与多人对战 |
+| 诗词拼句竞速 | web/games/poetry_match | 1 至 4 人 | 随机诗句拼字竞速，规则引擎为 poetry_engine.js，诗库为 poems.js |
 
 ### 各游戏玩法要点
 
@@ -117,12 +119,14 @@ server.py 支持 --port 命令行参数。端口的优先级为：--port 参数�
 - 大富翁：初始资金 $1500，经过起点得 $200；同色全部地产可使租金翻倍，每块地最多 4 栋房屋；现金为负且无法补足即破产，最后一名未破产者获胜。
 - 贪吃蛇：方向键或 WASD 控制，每食物 10 分。多人模式下，蛇头撞到任何蛇身（包括自己）即死亡，死亡后蛇身转化为食物；最后存活的一条蛇获胜。
 - 俄罗斯方块：一次消 1、2、3、4 行分别得 100、300、500、800 分，每消 10 行升一级。
+- 诗词拼句竞速：诗句由房间种子自动抽取，无需房主选题。短诗（如绝句、小令，全文不超过 60 字）整首作为一局；长篇诗词与词则随机截取 30 至 50 字的连续节选。盘面为 3 或 4 层的随机麻将式牌阵，上方为诗句空格，按原诗顺序填入；点击未被遮挡的牌，若为下一个需要的字则直接填入，否则进入底部暂存区（最多 7 张）。暂存区中的牌会在轮到其字时自动填入。卡住时可撤销或洗牌。房间内所有人使用同一种子，诗句与牌阵完全一致，先拼完者获胜。
 
 ### 对战机制说明
 
 - 中国象棋与五子棋（重赛换色）：一局结束后点击新对局，双方座位互换，即原红方变黑方、原黑方变红方（五子棋为黑白互换）。新对局仍由红方（象棋）或黑方（五子棋）先手，回合计时器重新绑定并同步给对手。
 - 俄罗斯方块（多人攻防）：一次消 2 行发送 1 行垃圾行，消 3 行发送 2 行，消 4 行（Tetris）发送 4 行；垃圾行带随机空洞。收到的垃圾行在落到棋盘前，可被本地消行抵消或减少。玩家顶出棋盘即被淘汰并向房间广播，最后存活者获胜。
 - 贪吃蛇（大逃杀）：见上文贪吃蛇玩法要点，淘汰与获胜规则相同。
+- 诗词拼句竞速（LAN 竞速）：房主点击“新局”即随机生成种子并广播，所有成员据此得到相同的诗句与牌阵。各端实时广播 progress_update（已匹配字数、总字数、百分比、用时），先达到 100% 者广播 match_victory 并获胜。
 
 ## 四、协议概览（JSON over WebSocket，路径 /ws）
 
@@ -142,6 +146,8 @@ server.py 支持 --port 命令行参数。端口的优先级为：--port 参数�
 
 飞行棋与大富翁使用单一消息类型 sync {state}，仅轮到的座位或房主可以发送，其他成员只接受来自这两者的同步消息。
 
+诗词拼句竞速通过 relay 发送以下载荷：start {seed}（房主开局，成员据种子同步诗句与牌阵）、progress_update {matched, total, percent, elapsed_ms, status}（实时进度）、match_victory {winner}（首个完成者的胜利广播）。
+
 ## 五、目录结构
 
 - server.py：WebSocket、HTTP 静态服务、房间与中继（仅标准库，支持 --port）
@@ -153,3 +159,4 @@ server.py 支持 --port 命令行参数。端口的优先级为：--port 参数�
 - web/games/rules.js：各游戏“玩法说明”弹窗
 - web/games/cards.js、cardtable.js、cardtable.css、table.css、tiles.js：牌类与桌面共享组件
 - web/games/<游戏名>/：每个游戏一个目录，包含 index.html 与游戏脚本及规则引擎
+- web/games/poetry_match/：诗词拼句竞速（index.html、poems.js、poetry_engine.js、poetry_match.js）
