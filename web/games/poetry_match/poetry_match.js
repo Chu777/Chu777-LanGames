@@ -37,8 +37,15 @@
   const myName = () => bus.name || '我';
   const isHost = () => !inRoom || bus.playerId === hostId;
 
+  // Safe element setter: silently skips when the element is absent from the page.
+  function setText(id, text) {
+    const el = $(id);
+    if (el) el.textContent = text;
+  }
+
   function toast(msg) {
     const el = $('toast');
+    if (!el) return;
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
@@ -113,8 +120,8 @@
     lastPushPct = -1;
     Object.keys(rivals).forEach((k) => { delete rivals[k]; });
     const p = round.poem;
-    $('poem-title').textContent = '《' + p.title + '》 ' + p.author + ' · ' + p.dynasty
-      + (round.excerpt ? '（节选）' : '（全文）');
+    setText('poem-title', '《' + p.title + '》 ' + p.author + ' · ' + p.dynasty
+      + (round.excerpt ? '（节选）' : '（全文）'));
     layout();
     renderRivals();
   }
@@ -312,9 +319,9 @@
     return -1;
   }
 
-  const rivals = {};
   function renderRivals() {
     const box = $('rivals');
+    if (!box) return;
     box.textContent = '';
     Object.keys(rivals).forEach((id) => {
       const r = rivals[id];
@@ -338,19 +345,23 @@
 
   function updateHud() {
     if (!game) return;
-    $('stat-time').textContent = fmt(game.elapsed(now()));
-    $('stat-moves').textContent = String(game.moves);
-    $('stat-pct').textContent = game.percent() + '%';
+    setText('stat-time', fmt(game.elapsed(now())));
+    setText('stat-moves', String(game.moves));
+    setText('stat-pct', game.percent() + '%');
     let status = STATUS_TEXT[game.state] || game.state;
     if (finishedBy && game.state !== 'WON') status = finishedBy + ' 先完成';
-    $('stat-status').textContent = status;
-    $('progress-fill').style.width = game.percent() + '%';
-    $('btn-undo').disabled = !game.history.length || game.state === 'WON';
-    $('btn-shuffle').disabled = game.state === 'WON';
-    $('btn-new').disabled = inRoom && !isHost();
-    $('room-info').textContent = inRoom
+    setText('stat-status', status);
+    const fill = $('progress-fill');
+    if (fill) fill.style.width = game.percent() + '%';
+    const undo = $('btn-undo');
+    if (undo) undo.disabled = !game.history.length || game.state === 'WON';
+    const shuffle = $('btn-shuffle');
+    if (shuffle) shuffle.disabled = game.state === 'WON';
+    const newBtn = $('btn-new');
+    if (newBtn) newBtn.disabled = inRoom && !isHost();
+    setText('room-info', inRoom
       ? '房间 ' + members.length + ' 人 · ' + (isHost() ? '你是房主，点击新局即可随机开局' : '等待房主开局')
-      : '单人练习（从大厅进入房间可与好友同局竞速）';
+      : '单人练习（从大厅进入房间可与好友同局竞速）');
   }
 
   function handleRelay(from, d) {
@@ -417,13 +428,13 @@
   $('rules').addEventListener('click', () => { $('rules').hidden = true; });
   window.addEventListener('resize', () => { layout(); draw(); });
 
-  bus.on('open', () => { $('conn').textContent = '已连接'; });
-  bus.on('close', () => { $('conn').textContent = '重连中'; });
+  bus.on('open', () => setText('conn', '已连接'));
+  bus.on('close', () => setText('conn', '重连中'));
   bindRoomEvents();
   setInterval(() => { if (game && game.state === 'PLAYING') pushProgress(true); }, 1000);
   setInterval(updateHud, 200);
   (function frame() { draw(); requestAnimationFrame(frame); })();
   layout();
-  bus.connect().catch(() => { $('conn').textContent = '离线（仅单人练习）'; });
+  bus.connect().catch(() => setText('conn', '离线（仅单人练习）'));
   updateHud();
 })();
