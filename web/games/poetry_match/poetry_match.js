@@ -1,0 +1,431 @@
+/* Poetry Match UI: canvas rendering, input, LAN race sync over GameBus. Logic lives in poetry_engine.js. */
+(function () {
+  'use strict';
+  const E = window.PoetryEngine;
+  const LIB = window.PoemLibrary;
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('board');
+  const ctx = canvas.getContext('2d');
+  const bus = GameBus.fromLocation('poetry_match');
+
+  const STATUS_TEXT = {
+    READY: '点击任意可见牌开始', PLAYING: '进行中', WON: '已完成', LOCKED: '卡住了：可撤销或洗牌', FAILED: '对手已先完成',
+  };
+  const REASON_TEXT = {
+    blocked: '该牌被上层牌遮挡', tray_full: '暂存区已满，请撤销或洗牌', gone: '该牌已被收走', not_playing: '本局已结束',
+  };
+  const BLANK = 32;
+  const GAP = 6;
+  const SLOT_W = 40;
+  const SLOT_H = 46;
+  const TRAY_H = 84;
+
+  let game = null;
+  let round = null;
+  let currentStart = null;
+  let inRoom = false;
+  let hostId = null;
+  let members = [];
+  let finishedBy = null;
+  const rivals = {};
+  const view = { s: 1, ox: 0, oy: 0, W: 0, H: 0, cap: 10, panelH: 0 };
+  let lastPushPct = -1;
+  let lastPushAt = 0;
+  let toastTimer = 0;
+  let audio = null;
+
+  const now = () => performance.now();
+  const myName = () => bus.name || '我';
+  const isHost = () => !inRoom || bus.playerId === hostId;
+
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 1500);
+  }
+
+  function beep(freq, dur) {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audio.createOscillator();
+      const g = audio.createGain();
+      o.type = 'triangle';
+      o.frequency.value = freq;
+      g.gain.value = 0.04;
+      o.connect(g);
+      g.connect(audio.destination);
+      o.start();
+      g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + dur);
+      o.stop(audio.currentTime + dur);
+    } catch (e) { /* audio optional */ }
+  }
+
+  function fmt(ms) {
+    const t = Math.max(0, Math.floor(ms / 1000));
+    return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+  }
+
+  function rr(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function setFont(px) {
+    ctx.font = Math.round(px) + 'px "Kaiti","STKaiti","KaiTi","Noto Serif SC","Songti SC",serif';
+  }
+
+  function layout() {
+    const r = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(r.width * dpr);
+    canvas.height = Math.round(r.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    view.W = r.width;
+    view.H = r.height;
+    view.cap = Math.max(1, Math.floor((view.W - 24) / (BLANK + GAP)));
+    let rows = 0;
+    if (round) round.sentences.forEach((s) => { rows += Math.ceil(s.length / view.cap); });
+    view.panelH = 38 + rows * (BLANK + GAP) + 6;
+    const top = view.panelH + 6;
+    const bottom = view.H - TRAY_H;
+    const avail = Math.max(60, bottom - top);
+    view.s = Math.max(0.3, Math.min((view.W - 16) / E.BOARD_W, (avail - 8) / E.BOARD_H, 1.5));
+    view.ox = (view.W - E.BOARD_W * view.s) / 2;
+    view.oy = top + (avail - E.BOARD_H * view.s) / 2;
+  }
+
+  function loadRound(info) {
+    round = info;
+    const chars = info.sentences.join('').split('');
+    game = new E.PoetryGame({
+      seed: info.seed,
+      chars,
+      sentenceLens: info.sentences.map((s) => s.length),
+    });
+    finishedBy = null;
+    lastPushPct = -1;
+    Object.keys(rivals).forEach((k) => { delete rivals[k]; });
+    $('poem-title').textContent = '《' + info.poem.title + '》 ' + info.poem.author + ' · ' + info.poem.dynasty;
+    layout();
+    renderRivals();
+  }
+
+  function newRound() {
+    if (inRoom && !isHost()) { toast('只有房主可以开始新局'); return; }
+    const rng = E.mulberry32((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
+    const stanza = LIB.sliceStanza(rng, 30, 50);
+    const info = {
+      type: 'start',
+      seed: Math.floor(rng() * 0x7fffffff),
+      poem: stanza.poem,
+      sentences: stanza.sentences,
+    };
+    currentStart = info;
+    loadRound(info);
+    if (inRoom) bus.send(info);
+    toast('新局开始');
+  }
+
+  function pushProgress(force) {
+    if (!inRoom || !game) return;
+    const pct = game.percent();
+    const t = now();
+    if (!force && pct === lastPushPct && t - lastPushAt < 1000) return;
+    lastPushPct = pct;
+    lastPushAt = t;
+    bus.send({
+      type: 'progress_update',
+      matched: game.matched,
+      total: game.total,
+      percent: pct,
+      elapsed_ms: Math.round(game.elapsed(t)),
+      status: game.state,
+    });
+  }
+
+  function afterAction() {
+    if (game.state === 'WON' && !finishedBy) {
+      finishedBy = myName();
+      if (inRoom) bus.send({ type: 'match_victory', winner: myName() });
+      beep(988, 0.3);
+      setTimeout(() => beep(1318, 0.4), 120);
+    }
+    pushProgress(true);
+  }
+
+  function currentSentenceIndex() {
+    let start = 0;
+    for (let i = 0; i < round.sentences.length; i++) {
+      const len = round.sentences[i].length;
+      if (game.matched < start + len) return i;
+      start += len;
+    }
+    return -1;
+  }
+
+  function rectTile(x, y, w, h, ch, blocked) {
+    const r = Math.min(w, h) * 0.16;
+    const face = h * 0.86;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    rr(x + 1.5, y + 3, w, h, r);
+    ctx.fill();
+    ctx.fillStyle = '#14402f';
+    rr(x, y, w, h, r);
+    ctx.fill();
+    const grad = ctx.createLinearGradient(x, y, x, y + face);
+    grad.addColorStop(0, '#fbf6e6');
+    grad.addColorStop(1, '#e6d6ad');
+    ctx.fillStyle = grad;
+    rr(x, y, w, face, r);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+    ctx.lineWidth = Math.max(1, w * 0.03);
+    rr(x + 1, y + 1, w - 2, face - 2, r);
+    ctx.stroke();
+    ctx.fillStyle = '#1d2b24';
+    setFont(face * 0.62);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(ch, x + w / 2, y + face / 2 + 1);
+    if (blocked) {
+      ctx.fillStyle = 'rgba(6,10,8,0.55)';
+      rr(x, y, w, h, r);
+      ctx.fill();
+    }
+  }
+
+  function drawPanel() {
+    const cur = currentSentenceIndex();
+    ctx.fillStyle = '#8aa597';
+    setFont(14);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('拼句：按顺序填入空格', 12, 10);
+    let y = 38;
+    let g = 0;
+    round.sentences.forEach((sent, si) => {
+      for (let k = 0; k < sent.length; k++) {
+        const x = 12 + (k % view.cap) * (BLANK + GAP);
+        const yy = y + Math.floor(k / view.cap) * (BLANK + GAP);
+        const idx = g + k;
+        const done = idx < game.matched;
+        rr(x, yy, BLANK, BLANK, 6);
+        if (done) {
+          ctx.fillStyle = 'rgba(232,200,121,0.14)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(232,200,121,0.7)';
+          ctx.stroke();
+          ctx.fillStyle = '#e8c879';
+          setFont(BLANK * 0.62);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(game.chars[idx], x + BLANK / 2, yy + BLANK / 2 + 1);
+        } else {
+          ctx.strokeStyle = si === cur ? '#6fbf9a' : '#2c4a3c';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
+      g += sent.length;
+      y += Math.ceil(sent.length / view.cap) * (BLANK + GAP);
+    });
+    ctx.lineWidth = 1;
+  }
+
+  function drawBoard() {
+    const sorted = game.tiles.filter((t) => !t.removed).sort((a, b) => a.layer - b.layer);
+    for (const t of sorted) {
+      const blocked = E.isBlocked(t, game.tiles);
+      rectTile(
+        view.ox + t.px * view.s, view.oy + t.py * view.s,
+        E.TILE_W * view.s, E.TILE_H * view.s, t.char, blocked
+      );
+    }
+  }
+
+  function slotX(i) {
+    const total = E.TRAY_CAP * (SLOT_W + 6);
+    return view.W / 2 - total / 2 + i * (SLOT_W + 6);
+  }
+
+  function drawTray() {
+    const y = view.H - TRAY_H + 26;
+    ctx.fillStyle = '#8aa597';
+    setFont(13);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('暂存区 ' + game.tray.length + ' / ' + E.TRAY_CAP, view.W / 2, view.H - TRAY_H + 6);
+    for (let i = 0; i < E.TRAY_CAP; i++) {
+      const x = slotX(i);
+      rr(x, y, SLOT_W, SLOT_H, 6);
+      ctx.strokeStyle = '#2c4a3c';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      if (i < game.tray.length) {
+        rectTile(x + 2, y + 2, SLOT_W - 4, SLOT_H - 4, game.tiles[game.tray[i]].char, false);
+      }
+    }
+    ctx.lineWidth = 1;
+  }
+
+  function drawOverlay() {
+    let text = '';
+    if (game.state === 'WON') text = '完成！用时 ' + fmt(game.final);
+    else if (game.state === 'LOCKED') text = '卡住了：撤销或洗牌继续';
+    else if (game.state === 'FAILED') text = '对手已先完成诗句';
+    if (!text) return;
+    ctx.fillStyle = 'rgba(8,12,10,0.7)';
+    ctx.fillRect(0, view.H / 2 - 30, view.W, 60);
+    ctx.fillStyle = '#e8c879';
+    setFont(20);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, view.W / 2, view.H / 2);
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, view.W, view.H);
+    if (!game) {
+      ctx.fillStyle = '#8aa597';
+      setFont(18);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('点击“新局”开始拼诗（房主开局后，同房间成员同步同一盘面）', view.W / 2, view.H / 2);
+      return;
+    }
+    drawPanel();
+    drawBoard();
+    drawTray();
+    drawOverlay();
+  }
+
+  function hitTile(x, y) {
+    const bx = (x - view.ox) / view.s;
+    const by = (y - view.oy) / view.s;
+    const sorted = game.tiles.filter((t) => !t.removed).sort((a, b) => b.layer - a.layer);
+    for (const t of sorted) {
+      if (bx >= t.px && bx <= t.px + E.TILE_W && by >= t.py && by <= t.py + E.TILE_H) return t.id;
+    }
+    return -1;
+  }
+
+  function renderRivals() {
+    const box = $('rivals');
+    box.textContent = '';
+    Object.keys(rivals).forEach((id) => {
+      const r = rivals[id];
+      const row = document.createElement('div');
+      row.className = 'rival';
+      const name = document.createElement('span');
+      name.className = 'rname';
+      name.textContent = r.name;
+      const bar = document.createElement('div');
+      bar.className = 'rbar';
+      const fill = document.createElement('i');
+      fill.style.width = Math.min(100, r.percent) + '%';
+      bar.append(fill);
+      const pct = document.createElement('span');
+      pct.className = 'rpct';
+      pct.textContent = r.percent + '% · ' + fmt(r.elapsed_ms);
+      row.append(name, bar, pct);
+      box.append(row);
+    });
+  }
+
+  function updateHud() {
+    if (!game) return;
+    $('stat-time').textContent = fmt(game.elapsed(now()));
+    $('stat-moves').textContent = String(game.moves);
+    $('stat-pct').textContent = game.percent() + '%';
+    let status = STATUS_TEXT[game.state] || game.state;
+    if (finishedBy && game.state !== 'WON') status = finishedBy + ' 先完成';
+    $('stat-status').textContent = status;
+    $('progress-fill').style.width = game.percent() + '%';
+    $('btn-undo').disabled = !game.history.length || game.state === 'WON';
+    $('btn-shuffle').disabled = game.state === 'WON';
+    $('btn-new').disabled = inRoom && !isHost();
+    $('room-info').textContent = inRoom
+      ? '房间 ' + members.length + ' 人 · ' + (isHost() ? '你是房主，可开新局' : '等待房主开局')
+      : '单人练习（从大厅进入房间可与好友同局竞速）';
+  }
+
+  function handleRelay(from, d) {
+    if (!d || typeof d !== 'object') return;
+    if (d.type === 'start') {
+      if (game && d.seed === game.seed && d.sentences.join('') === game.chars.join('')) return;
+      currentStart = d;
+      loadRound(d);
+      toast('房主已开局');
+    } else if (d.type === 'progress_update') {
+      rivals[from.id] = { name: from.name, percent: d.percent, elapsed_ms: d.elapsed_ms };
+      renderRivals();
+    } else if (d.type === 'match_victory') {
+      if (!finishedBy) finishedBy = d.winner || from.name;
+      if (game && (game.state === 'READY' || game.state === 'PLAYING' || game.state === 'LOCKED')) {
+        game.state = 'FAILED';
+      }
+      toast((d.winner || from.name) + ' 率先完成');
+    }
+  }
+
+  function bindRoomEvents() {
+    bus.on('room_joined', (m) => {
+      inRoom = true;
+      hostId = m.room.host;
+      members = m.room.members;
+    });
+    bus.on('room_updated', (m) => {
+      const before = members.length;
+      hostId = m.room.host;
+      members = m.room.members;
+      if (isHost() && currentStart && members.length > before) bus.send(currentStart);
+    });
+    bus.on('room_left', () => { inRoom = false; members = []; });
+    bus.on('player_left', (m) => { delete rivals[m.id]; renderRivals(); });
+    bus.on('relay', (m) => handleRelay(m.from || {}, m.data));
+    bus.on('error', (m) => toast(m.message || '错误'));
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!game) return;
+    const rect = canvas.getBoundingClientRect();
+    const id = hitTile(e.clientX - rect.left, e.clientY - rect.top);
+    if (id < 0) return;
+    if (game.state === 'FAILED' || game.state === 'WON') { toast(REASON_TEXT.not_playing); return; }
+    const res = game.clickTile(id, now());
+    if (!res.ok) { toast(REASON_TEXT[res.reason] || '无法选择'); return; }
+    beep(res.direct ? 880 : 520, 0.08);
+    if (res.gained > 0) setTimeout(() => beep(1320, 0.12), 60);
+    afterAction();
+  });
+
+  $('btn-new').addEventListener('click', newRound);
+  $('btn-undo').addEventListener('click', () => {
+    if (!game) return;
+    if (game.undo(now())) { toast('已撤销一步'); afterAction(); } else toast('没有可撤销的操作');
+  });
+  $('btn-shuffle').addEventListener('click', () => {
+    if (!game) return;
+    if (game.shuffle(now())) { toast('已洗牌，剩余牌位已重排'); afterAction(); } else toast('当前无法洗牌');
+  });
+  $('btn-rules').addEventListener('click', () => { $('rules').hidden = !$('rules').hidden; });
+  $('rules').addEventListener('click', () => { $('rules').hidden = true; });
+  window.addEventListener('resize', () => { layout(); draw(); });
+
+  bus.on('open', () => $('conn').textContent = '已连接');
+  bus.on('close', () => $('conn').textContent = '重连中');
+  bindRoomEvents();
+  setInterval(() => { if (game && game.state === 'PLAYING') pushProgress(true); }, 1000);
+  setInterval(updateHud, 200);
+  (function frame() { draw(); requestAnimationFrame(frame); })();
+  layout();
+  bus.connect().catch(() => { $('conn').textContent = '离线（仅单人练习）'; });
+  updateHud();
+})();
