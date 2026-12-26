@@ -1,2 +1,2 @@
-/* 斗地主：使用共享牌桌引擎 (../cardtable.js)。 */
-(function () { 'use strict'; CardTable.boot('doudizhu'); })();
+/* 斗地主：使用解耦引擎 (doudizhu_engine.js)。 */
+(function () { 'use strict'; DoudizhuEngine.boot(); })();
