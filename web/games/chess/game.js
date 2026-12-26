@@ -1,4 +1,4 @@
-/* 中国象棋客户端：Canvas 绘制，走子通过 GameBus 同步。认输、悔棋、对局结束后新开局均在这里处理。每步限时 60 秒，超时判负；对方断线判己方获胜。 */
+/* 中国象棋客户端：Canvas 绘制，走子通过 GameBus 同步。认输、悔棋、对局结束后新开局均在这里处理。每步限时 60 秒，超时判负；对方断线判己方获胜。新开局时双方交换红黑座位，红方仍先手。 */
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -338,11 +338,12 @@
   }
 
   // 对手离开房间且对局未结束：我方判胜（对方断线认负）。
+  // 对手按玩家 ID 识别（而非房间座位顺序），因为新开局后红黑座位会互换。
   function trackRoom(room) {
     memberCount = room.members.length;
     if (!mySide) { oppId = null; return; }
-    const oppIdx = mySide === 'r' ? 1 : 0;
-    const cur = room.members[oppIdx] ? room.members[oppIdx].id : null;
+    const others = room.members.filter((x) => x.id !== meId);
+    const cur = others.length ? others[0].id : null;
     if (oppId && !room.members.some((x) => x.id === oppId) && !over()) {
       state = Object.assign({}, state, { winner: mySide, reason: '对方断线' });
       bus.send({ kind: 'forfeit', side: mySide });
@@ -351,12 +352,19 @@
     oppId = cur;
   }
 
+  // 新开局：红黑座位互换（原红方变黑方，原黑方变红方），红方仍先手。
+  // 双方各自翻转本地座位，并通过 reset 消息通知对方同步翻转，保证两端始终互补。
+  function swapSeats() {
+    if (mySide) mySide = opp(mySide);
+  }
+
   function newGame() {
     if (!over()) return;
+    swapSeats();
     state = fresh(); hist = []; selected = null; legal = []; lastMove = null;
     undoAsked = null; undoFrom = null;
     clockKey = ''; firedKey = '';
-    bus.send({ kind: 'reset' });
+    bus.send({ kind: 'reset', swap: true });
     render();
   }
 
@@ -427,6 +435,7 @@
     } else if (d.kind === 'reset') {
       // 对局进行中忽略对方发来的重置请求，只允许在对局结束后开新局。
       if (over()) {
+        swapSeats();
         state = fresh(); hist = []; selected = null; legal = []; lastMove = null;
         undoAsked = null; undoFrom = null;
         clockKey = ''; firedKey = '';
