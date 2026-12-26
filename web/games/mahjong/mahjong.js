@@ -21,17 +21,24 @@
   let drawReqPending = false;
   let msg = '';
   let S = fresh();
+  let claimTimer = null, claimTimerFor = null;  // 吃碰杠胡 6 秒超时
+  let drawTimer = null, drawRetries = 0;        // 摸牌请求 1 秒重试
+  const CLAIM_MS = 6000, DRAW_MS = 1000, DRAW_RETRY_MAX = 3;
 
   function fresh() {
     return {
       phase: 'waiting', seats: [], turn: 0, counts: [0, 0, 0, 0], melds: [[], [], [], []],
       discards: [], wall: 0, hand: [], hasFresh: false, claim: null, winner: null, reveal: null,
+      skipped: [[], [], [], []],
     };
   }
   function resetRound(text) {
     S = fresh();
     dealerWall = null;
     drawReqPending = false;
+    stopClaimTimer();
+    stopDrawTimer();
+    drawRetries = 0;
     msg = text;
   }
 
@@ -96,6 +103,44 @@
     return false;
   }
 
+  // ---------- 番种计分（基础版）：十三幺 8、七对 4、清一色 4、混一色 3、碰碰胡 3；无番种为鸡胡 1 番 ----------
+  const YAO = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
+  function fanResult(items) {
+    return { items: items.map(([name, fan]) => ({ name, fan })), total: items.reduce((a, x) => a + x[1], 0) };
+  }
+  function fanText(f) {
+    return f.items.map((x) => x.name + ' ' + x.fan + '番').join('、') + '，合计 ' + f.total + ' 番';
+  }
+  function allTriplets(c) {
+    let pairs = 0;
+    for (const x of c) {
+      if (x === 0 || x === 3) continue;
+      if (x === 2) { pairs++; continue; }
+      return false;
+    }
+    return pairs === 1;
+  }
+  // tiles 为闭合手牌（含胡牌），melds 为副露；含暗杠时牌面未知，不计清一色/混一色。
+  function scoreWin(tiles, melds) {
+    const c = countsOf(tiles);
+    if (melds.length === 0 && tiles.length === 14) {
+      if (YAO.every((i) => c[i] >= 1) && YAO.reduce((a, i) => a + c[i], 0) === 14) return fanResult([['十三幺', 8]]);
+      if (c.every((x) => x % 2 === 0)) return fanResult([['七对', 4]]);
+    }
+    const known = melds.every((m) => m.type !== 'an');
+    const meldTiles = melds.reduce((a, m) => a.concat(m.tiles || []), []);
+    const all = tiles.concat(meldTiles);
+    const suits = new Set(all.map((t) => t.s));
+    const numSuits = [...suits].filter((s) => s === 'man' || s === 'sou' || s === 'pin');
+    const honors = suits.has('wind') || suits.has('dragon');
+    const items = [];
+    if (known && numSuits.length === 1 && !honors) items.push(['清一色', 4]);
+    else if (known && numSuits.length === 1 && honors) items.push(['混一色', 3]);
+    if (melds.every((m) => m.type !== 'chi') && allTriplets(c)) items.push(['碰碰胡', 3]);
+    if (!items.length) items.push(['鸡胡', 1]);
+    return fanResult(items);
+  }
+
   // ---------- 吃的合法性 ----------
   function chiUses(tile, hand) {
     if (!numeric(tile)) return [];
@@ -120,9 +165,10 @@
     const acts = [];
     let chis = [];
     const n = countOf(hand, tile);
-    if (isWinTiles(hand.concat([tile]), S.melds[m].length)) acts.push('hu');
-    if (n >= 3) acts.push('gang');
-    if (n >= 2) acts.push('peng');
+    const passed = (S.skipped[m] || []).some((t) => sameTile(t, tile));  // 过水不胡 / 过水不碰
+    if (!passed && isWinTiles(hand.concat([tile]), S.melds[m].length)) acts.push('hu');
+    if (!passed && n >= 3) acts.push('gang');
+    if (!passed && n >= 2) acts.push('peng');
     if ((from + 3) % 4 === m) {
       chis = chiUses(tile, hand);
       if (chis.length) acts.push('chi');
@@ -153,9 +199,54 @@
     return w;
   }
 
+  // ---------- 计时器：吃碰杠胡 6 秒超时自动过；摸牌请求 1 秒无牌则重发（最多 3 次） ----------
+  function stopClaimTimer() {
+    clearTimeout(claimTimer);
+    claimTimer = null;
+    claimTimerFor = null;
+  }
+  function syncTimers() {
+    const c = S.claim;
+    if (!c || c.resolved) { stopClaimTimer(); return; }
+    if (claimTimerFor !== c) {
+      stopClaimTimer();
+      claimTimerFor = c;
+      claimTimer = setTimeout(onClaimTimeout, CLAIM_MS);
+    }
+  }
+  function onClaimTimeout() {
+    claimTimer = null;
+    const c = S.claim;
+    if (!c || c.resolved || c !== claimTimerFor) return;
+    const pending = c.pending || [0, 1, 2, 3].filter((s) => s !== c.discarder && c.opts[s] && c.opts[s].acts.length > 0);
+    pending.filter((s) => !c.decisions[s]).forEach((s) => apply({ kind: 'decide', seat: s, act: 'pass' }));
+    if (S.claim === c && !c.resolved) {
+      resolveClaim();
+      render();
+      afterApply();
+    }
+  }
+  function stopDrawTimer() {
+    clearTimeout(drawTimer);
+    drawTimer = null;
+  }
+  function sendDrawReq() {
+    bus.raw({ type: 'relay', to: S.seats[0], data: { kind: 'draw_req' } });
+    stopDrawTimer();
+    drawTimer = setTimeout(onDrawTimeout, DRAW_MS);
+  }
+  function onDrawTimeout() {
+    drawTimer = null;
+    if (!drawReqPending || S.phase !== 'drawing' || S.turn !== mine()) return;
+    if (drawRetries >= DRAW_RETRY_MAX) { setMsg('摸牌请求超时，请稍后刷新重试'); render(); return; }
+    drawRetries++;
+    sendDrawReq();
+  }
+
   // ---------- 状态机：所有客户端用同一套 apply，本地动作先 send 再 apply ----------
   function apply(e) {
     handle(e);
+    syncTimers();
     render();
     afterApply();
   }
@@ -182,12 +273,14 @@
         break;
       }
       case 'tile': {
+        stopDrawTimer();
         S.hand.push({ s: e.tile.s, v: e.tile.v });
         S.hasFresh = true;
         break;
       }
       case 'drew': {
         S.counts[e.seat]++;
+        S.skipped[e.seat] = [];
         S.wall = e.left;
         S.turn = e.seat;
         S.phase = 'discarding';
@@ -227,6 +320,7 @@
       case 'decide': {
         if (!S.claim || S.claim.resolved) break;
         S.claim.decisions[e.seat] = { act: e.act, use: e.use, hand: e.hand };
+        if (e.act === 'pass') S.skipped[e.seat].push({ s: S.claim.tile.s, v: S.claim.tile.v });
         checkClaim();
         break;
       }
@@ -235,9 +329,9 @@
         if (!isWinTiles(tiles, S.melds[e.seat].length)) break;
         S.phase = 'finished';
         S.winner = e.seat;
-        S.reveal = { seat: e.seat, tiles };
+        S.reveal = { seat: e.seat, tiles, fan: scoreWin(tiles, S.melds[e.seat]) };
         S.claim = null;
-        setMsg(seatLabel(e.seat) + '自摸胡牌');
+        setMsg(seatLabel(e.seat) + '自摸胡牌 · ' + fanText(S.reveal.fan));
         break;
       }
       case 'agang': {
@@ -287,6 +381,7 @@
     const valid = (s) => {
       const x = c.decisions[s], o = c.opts[s];
       if (!x || !o || x.act === 'pass' || !o.acts.includes(x.act)) return null;
+      if ((x.act === 'hu' || x.act === 'peng' || x.act === 'gang') && (S.skipped[s] || []).some((t) => sameTile(t, tile))) return null;
       if (x.act === 'hu') {
         return Array.isArray(x.hand) && isWinTiles(x.hand.concat([tile]), S.melds[s].length) ? 'hu' : null;
       }
@@ -318,8 +413,9 @@
       const hand = c.decisions[winner].hand.map((t) => ({ s: t.s, v: t.v }));
       S.phase = 'finished';
       S.winner = winner;
-      S.reveal = { seat: winner, tiles: hand.concat([{ s: tile.s, v: tile.v }]) };
-      setMsg(seatLabel(winner) + '荣和 ' + Tiles.label(tile));
+      const tiles = hand.concat([{ s: tile.s, v: tile.v }]);
+      S.reveal = { seat: winner, tiles, fan: scoreWin(tiles, S.melds[winner]) };
+      setMsg(seatLabel(winner) + '荣和 ' + Tiles.label(tile) + ' · ' + fanText(S.reveal.fan));
       return;
     }
     if (act === 'peng' || act === 'gang') {
@@ -351,13 +447,14 @@
   // 轮到自己摸牌：东家（发牌者）直接从牌墙发给自己，其他人发 draw_req 给东家。
   function afterApply() {
     if (inDraw) return;
-    if (S.phase !== 'drawing') { drawReqPending = false; return; }
+    if (S.phase !== 'drawing') { drawReqPending = false; stopDrawTimer(); return; }
     const m = mine();
     if (m < 0 || S.turn !== m) return;
     if (dealerWall) { dealerDraw(m); return; }
     if (!drawReqPending) {
       drawReqPending = true;
-      bus.raw({ type: 'relay', to: S.seats[0], data: { kind: 'draw_req' } });
+      drawRetries = 0;
+      sendDrawReq();
     }
   }
 
@@ -540,7 +637,7 @@
     ctx.font = 'bold 13px ' + SERIF;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('亮牌：' + SEAT_NAME[S.reveal.seat] + '家', POOL.x, 438);
+    ctx.fillText('亮牌：' + SEAT_NAME[S.reveal.seat] + '家' + (S.reveal.fan ? ' · ' + fanText(S.reveal.fan) : ''), POOL.x, 438);
     S.reveal.tiles.forEach((t, i) => Tiles.draw(ctx, t, POOL.x + i * 23, 446, 20, 26));
   }
   function handXAt(i, n) {
