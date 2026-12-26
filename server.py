@@ -40,17 +40,18 @@ GAMES = {
     'tetris': '俄罗斯方块',
     'ludo': '飞行棋',
     'monopoly': '大富翁',
+    'poetry_match': '诗词拼句竞速',
 }
 # Inclusive player-count range per game. A room's capacity must fall inside it.
 GAME_MIN_PLAYERS = {
     'chess': 2, 'gomoku': 2, 'doudizhu': 3, 'guandan': 4,
     'mahjong': 4, 'tractor': 4, 'snake': 1, 'tetris': 1,
-    'ludo': 2, 'monopoly': 2,
+    'ludo': 2, 'monopoly': 2, 'poetry_match': 1,
 }
 GAME_MAX_PLAYERS = {
     'chess': 2, 'gomoku': 2, 'doudizhu': 3, 'guandan': 4,
     'mahjong': 4, 'tractor': 4, 'snake': 4, 'tetris': 4,
-    'ludo': 4, 'monopoly': 4,
+    'ludo': 4, 'monopoly': 4, 'poetry_match': 4,
 }
 
 CONNS = {}  # conn id -> Conn
