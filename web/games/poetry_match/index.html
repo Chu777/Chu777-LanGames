@@ -46,8 +46,9 @@ a.btn{text-decoration:none}
   <h1>诗词拼句竞速</h1>
   <span id="conn" class="badge">连接中</span>
   <select id="mode" class="mode" aria-label="游戏模式">
-    <option value="race">经典竞速</option>
+    <option value="auto" selected>自动（按人数）</option>
     <option value="endless">无尽模式</option>
+    <option value="race">经典竞速（一局一题）</option>
   </select>
   <div class="stats">
     <span>用时 <b id="stat-time">00:00</b></span>
@@ -74,7 +75,8 @@ a.btn{text-decoration:none}
 <div id="rules" hidden>
   <div>
     <h2>玩法说明</h2>
-    <p>经典竞速：诗句由房间种子随机抽取，房间内所有人同局，先拼完全部诗句者获胜。</p>
+    <p>模式按人数自动选择：单人练习默认为无尽模式；房间内两人及以上默认为经典竞速（一局一题，先拼完者获胜）。人数变化时会自动切换，正在进行的一局不会被打断，新模式从下一局开始。</p>
+    <p>也可以在上方下拉框手动选择无尽模式或经典竞速，选择后保持手动，直到改回“自动（按人数）”。</p>
     <p>无尽模式：每一波完成当前诗句即自动进入下一波，换新诗与新牌阵，分数与连击延续。每波完成奖励 100 乘以波数，并按用时加成。暂存区满且无可行走法时游戏结束。</p>
     <p>盘面为 5 至 7 层堆叠，上层压住下层，越深层颜色越暗。每个局面保证有足够的可点击牌，不会一开局就无路可走。</p>
     <p>上方为诗句空格，按原诗顺序填入。点击未被遮挡的牌：若是下一个需要的字，直接填入；否则进入底部暂存区（最多 7 张）。连续直接命中可累计连击，连击越高每字得分越多。</p>
