@@ -1,4 +1,4 @@
-/* Poetry Match engine: pure logic, no DOM. Seed-driven round selection, seeded layouts, occlusion, sentence matching, undo and shuffle. */
+/* Poetry Match engine: pure logic, no DOM. Seed-driven rounds, deep 5-7 layer seeded layouts, occlusion, sentence matching, undo and shuffle, Race and Endless (wave) modes with scoring. */
 (function (global) {
   'use strict';
 
@@ -14,6 +14,12 @@
   const SHORT_MAX = 60; // poems whose full text is at most this many characters are played whole
   const EXCERPT_MIN = 30;
   const EXCERPT_MAX = 50;
+  const LAYER_MIN = 5;
+  const LAYER_MAX = 7;
+  const LAYER_WEIGHT = 0.7; // each layer above holds 0.7x the tiles of the layer below
+  const LAYER_ATTEMPTS = 40;
+  const WAVE_SEED_STEP = 0x9E3779B9;
+  const MODES = { RACE: 'race', ENDLESS: 'endless' };
 
   function mulberry32(seed) {
     let a = seed >>> 0;
@@ -52,8 +58,7 @@
     return out;
   }
 
-  // Hands-free round selection. Every client calls this with the same room seed and gets the same poem,
-  // the same excerpt, and (through makeBoard) the same tile layout. Nothing here depends on the local clock.
+  // Hands-free round selection. Every client calls this with the same seed and gets the same poem and excerpt.
   function buildRound(seed) {
     const lib = global.PoemLibrary;
     const s = seed >>> 0;
@@ -71,17 +76,38 @@
     };
   }
 
+  // Endless wave seed: deterministic per (base seed, wave number), so every client plays the same wave sequence.
+  function waveSeed(baseSeed, wave) {
+    return ((baseSeed >>> 0) + Math.imul(wave, WAVE_SEED_STEP)) >>> 0;
+  }
+
   function overlaps(a, b) {
     return Math.abs(a.px - b.px) < TILE_W && Math.abs(a.py - b.py) < TILE_H;
   }
 
-  // Random 3 or 4 layer pyramid-like layout. Layers below are heavier.
-  // Tiles on the same layer never overlap; higher layers may cover lower ones.
-  function makeLayout(rng, count) {
-    const layers = rng() < 0.5 ? 3 : 4;
+  // Layer count scales with tile count: about one layer per 8 tiles, clamped to 5..7.
+  function layerCountFor(count) {
+    return Math.max(LAYER_MIN, Math.min(LAYER_MAX, Math.round(count / 8)));
+  }
+
+  // Number of tiles with no uncovered-by-higher-layer overlap, i.e. the accessible top surface.
+  function exposedCount(pts) {
+    let n = 0;
+    for (const p of pts) {
+      let covered = false;
+      for (const q of pts) {
+        if (q.layer > p.layer && overlaps(p, q)) { covered = true; break; }
+      }
+      if (!covered) n++;
+    }
+    return n;
+  }
+
+  // One attempt at a pyramid-like stack. Lower layers are heavier. Tiles on the same layer never overlap.
+  function makeLayoutOnce(rng, count, layers) {
     const weights = [];
     let wsum = 0;
-    for (let l = 0; l < layers; l++) { const w = Math.pow(0.6, l); weights.push(w); wsum += w; }
+    for (let l = 0; l < layers; l++) { const w = Math.pow(LAYER_WEIGHT, l); weights.push(w); wsum += w; }
     const quota = weights.map((w) => Math.floor(count * w / wsum));
     let rest = count - quota.reduce((a, b) => a + b, 0);
     for (let i = 0; rest > 0; i++, rest--) quota[i % layers]++;
@@ -103,6 +129,21 @@
       if (need > 0) throw new Error('layout failed');
     }
     return out;
+  }
+
+  // Deep layout with an accessibility guarantee: retry until the top surface has enough open tiles
+  // (at least 20 percent, minimum 4), so a player is never bricked on the opening move.
+  function makeLayout(rng, count) {
+    const layers = layerCountFor(count);
+    const minExposed = Math.max(4, Math.floor(count * 0.2));
+    let best = null;
+    for (let attempt = 0; attempt < LAYER_ATTEMPTS; attempt++) {
+      const pts = makeLayoutOnce(rng, count, layers);
+      const ex = exposedCount(pts);
+      if (!best || ex > best.ex) best = { pts, ex };
+      if (ex >= minExposed) return pts;
+    }
+    return best.pts;
   }
 
   // Build tiles for a seed and a list of characters. Identical seed and chars yield identical boards.
@@ -129,13 +170,23 @@
 
   class PoetryGame {
     constructor(opts) {
+      this.mode = opts.mode === MODES.ENDLESS ? MODES.ENDLESS : MODES.RACE;
       this.seed = opts.seed >>> 0;
+      this.baseSeed = (opts.baseSeed === undefined ? opts.seed : opts.baseSeed) >>> 0;
+      this.wave = opts.wave || 1;
+      this.score = opts.score || 0;
+      this.combo = opts.combo || 0;
+      this.bestCombo = opts.bestCombo || 0;
+      this.carry = opts.carry || 0; // ms of run time from earlier waves
+      this.round = opts.round || null;
       this.chars = opts.chars.slice();
       this.sentenceLens = opts.sentenceLens.slice();
       this.trayCap = TRAY_CAP;
+      this.waveBonus = 0;
       this.reset();
     }
 
+    // Clears board state only. Score, combo and run time carry over between waves.
     reset() {
       this.tiles = makeBoard(this.seed, this.chars);
       this.tray = [];
@@ -143,7 +194,7 @@
       this.moves = 0;
       this.shuffles = 0;
       this.history = [];
-      this.state = 'READY'; // READY | PLAYING | WON | LOCKED | FAILED
+      this.state = 'READY'; // READY | PLAYING | WON | LOCKED
       this.startAt = 0;
       this.final = 0;
     }
@@ -153,10 +204,15 @@
 
     percent() { return Math.round(this.matched * 1000 / this.total) / 10; }
 
-    elapsed(now) { return this.state === 'PLAYING' ? now - this.startAt : this.final; }
+    // Total run time: carried time from earlier waves plus the current wave.
+    elapsed(now) {
+      return this.carry + (this.state === 'PLAYING' ? now - this.startAt : this.final);
+    }
 
     _snap() {
-      this.history.push(JSON.stringify({ t: this.tiles, tray: this.tray, m: this.matched, mv: this.moves }));
+      this.history.push(JSON.stringify({
+        t: this.tiles, tray: this.tray, m: this.matched, mv: this.moves, s: this.score, c: this.combo,
+      }));
       if (this.history.length > 300) this.history.shift();
     }
 
@@ -170,14 +226,19 @@
       if (this.matched >= this.total) {
         this.state = 'WON';
         this.final = now - this.startAt;
+        if (this.mode === MODES.ENDLESS) {
+          const secs = Math.floor(this.final / 1000);
+          this.waveBonus = 100 * this.wave + Math.max(0, 120 - secs) * 5;
+          this.score += this.waveBonus;
+        }
       } else if (this._lockedCheck()) {
         this.state = 'LOCKED';
         this.final = now - this.startAt;
       }
     }
 
-    // Click an unblocked tile. A tile matching the next needed character fills the blank directly.
-    // Otherwise it waits in the tray. Tray tiles auto-clear when their character becomes next.
+    // Click an unblocked tile. A tile matching the next needed character fills the blank directly and builds combo.
+    // Otherwise it waits in the tray and breaks the combo. Tray tiles auto-clear when their character becomes next.
     clickTile(id, now) {
       if (this.state !== 'READY' && this.state !== 'PLAYING') return { ok: false, reason: 'not_playing' };
       const t = this.tiles[id];
@@ -190,7 +251,16 @@
       t.removed = true;
       this.moves++;
       let gained = 0;
-      if (direct) { this.matched++; gained++; } else { this.tray.push(id); }
+      if (direct) {
+        this.matched++;
+        gained++;
+        this.combo++;
+        if (this.combo > this.bestCombo) this.bestCombo = this.combo;
+        this.score += 10 * (1 + Math.floor(this.combo / 5));
+      } else {
+        this.tray.push(id);
+        this.combo = 0;
+      }
       let moved = true;
       while (moved && this.matched < this.total) {
         moved = false;
@@ -199,6 +269,7 @@
           this.tray.splice(k, 1);
           this.matched++;
           gained++;
+          this.score += 5;
           moved = true;
         }
       }
@@ -207,19 +278,21 @@
     }
 
     undo(now) {
-      if (this.state === 'WON' || this.state === 'FAILED' || !this.history.length) return false;
+      if (this.state === 'WON' || !this.history.length) return false;
       const s = JSON.parse(this.history.pop());
       this.tiles = s.t;
       this.tray = s.tray;
       this.matched = s.m;
       this.moves = s.mv;
+      this.score = s.s;
+      this.combo = s.c;
       if (this.state === 'LOCKED') { this.state = 'PLAYING'; this.startAt = now - this.final; }
       return true;
     }
 
-    // Re-scatter the remaining board tiles with a fresh layout. Characters and order are kept.
+    // Re-scatter the remaining board tiles with a fresh deep layout. Characters and order are kept.
     shuffle(now) {
-      if (this.state === 'WON' || this.state === 'FAILED') return false;
+      if (this.state === 'WON') return false;
       const remain = this.tiles.filter((t) => !t.removed);
       this._snap();
       this.shuffles++;
@@ -232,8 +305,33 @@
     }
   }
 
+  // Single entry point for both modes.
+  // Race: opts.seed is the room seed. Endless: opts.baseSeed plus opts.wave picks the wave's poem and board.
+  function createGame(opts) {
+    const mode = opts.mode === MODES.ENDLESS ? MODES.ENDLESS : MODES.RACE;
+    const baseSeed = (opts.baseSeed === undefined ? opts.seed : opts.baseSeed) >>> 0;
+    const wave = mode === MODES.ENDLESS ? (opts.wave || 1) : 1;
+    const seed = mode === MODES.ENDLESS ? waveSeed(baseSeed, wave) : baseSeed;
+    const round = buildRound(seed);
+    const chars = round.sentences.join('').split('');
+    return new PoetryGame({
+      mode,
+      seed: round.seed,
+      baseSeed,
+      wave,
+      score: opts.score,
+      combo: opts.combo,
+      bestCombo: opts.bestCombo,
+      carry: opts.carry,
+      round,
+      chars,
+      sentenceLens: round.sentences.map((s) => s.length),
+    });
+  }
+
   global.PoetryEngine = {
-    TILE_W, TILE_H, BOARD_W, BOARD_H, TRAY_CAP, SHORT_MAX,
-    mulberry32, buildRound, sliceWithin, makeLayout, makeBoard, isBlocked, PoetryGame,
+    TILE_W, TILE_H, BOARD_W, BOARD_H, TRAY_CAP, SHORT_MAX, LAYER_MIN, LAYER_MAX, MODES,
+    mulberry32, buildRound, sliceWithin, waveSeed, layerCountFor, exposedCount,
+    makeLayout, makeBoard, isBlocked, createGame, PoetryGame,
   };
 })(window);
