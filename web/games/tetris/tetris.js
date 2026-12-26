@@ -1,4 +1,4 @@
-/* 俄罗斯方块：10x20 棋盘，七种方块随机袋，消行计分，等级随消行数提升。状态：待开始、进行中、暂停、结束。 */
+/* 俄罗斯方块：10x20 棋盘，七种方块随机袋，消行计分，等级随消行数提升。状态：待开始、进行中、暂停、结束。多人对战：一次消 2 行发送 1 行垃圾，消 3 行发送 2 行，消 4 行发送 4 行；垃圾行带随机空洞。收到的垃圾在落下前可被本地消行抵消；顶出棋盘即被淘汰，最后存活者获胜。 */
 (function () {
   'use strict';
   const W = 10, H = 20, C = 30;
@@ -16,7 +16,14 @@
   };
   // 霓虹配色：每种方块一个主色，渲染时派生高光与暗部
   const COLORS = { I: '#22d3ee', O: '#facc15', T: '#a855f7', S: '#10b981', Z: '#ef4444', J: '#3b82f6', L: '#f59e0b' };
-  const st = { phase: 'idle', grid: [], piece: null, bag: [], score: 0, lines: 0, timer: null, speed: 700, lastClear: 0 };
+  const GARBAGE_COLOR = '#6b7280';
+  // 攻击表：消 2 行 -> 1 行垃圾，消 3 行 -> 2 行，消 4 行（Tetris）-> 4 行
+  const ATTACK = [0, 0, 1, 2, 4];
+  const st = {
+    phase: 'idle', grid: [], piece: null, bag: [], score: 0, lines: 0, timer: null, speed: 700, lastClear: 0,
+    incoming: 0,   // 待落下的垃圾行数（尚未插入棋盘）
+  };
+  let dead = false; // 本局是否已被淘汰
 
   // 颜色混合：t > 0 向白色提亮，t < 0 向黑色压暗
   function mix(hex, t) {
@@ -79,6 +86,19 @@
     });
   }
   function level() { return Math.floor(st.lines / 10) + 1; }
+
+  // 把待处理的垃圾行插入棋盘底部，每行随机留一个空洞；超出顶部即淘汰。
+  function flushIncoming() {
+    while (st.incoming > 0) {
+      const hole = Math.floor(Math.random() * W);
+      const row = Array.from({ length: W }, (_, x) => (x === hole ? null : GARBAGE_COLOR));
+      if (st.grid[0].some(Boolean)) { topOut(); return; }
+      st.grid.shift();
+      st.grid.push(row);
+      st.incoming--;
+    }
+  }
+
   function lock() {
     st.piece.cells.forEach(([x, y]) => { st.grid[st.piece.y + y][st.piece.x + x] = COLORS[st.piece.t]; });
     let cleared = 0;
@@ -88,11 +108,37 @@
     st.lastClear = cleared;
     st.score += [0, 100, 300, 500, 800][cleared] || 0;
     st.speed = Math.max(120, 700 - st.lines * 30);
+
+    // 攻击：先用本次消行抵消待收到的垃圾，剩余部分发送给对手。
+    const attack = ATTACK[cleared] || 0;
+    const cancelled = Math.min(attack, st.incoming);
+    st.incoming -= cancelled;
+    const outgoing = attack - cancelled;
+    if (outgoing > 0) bus.send({ kind: 'garbage', lines: outgoing });
+
+    if (dead) return;
+    flushIncoming();
+    if (dead) return;
     spawn();
-    restartTimer();
+    if (st.phase === 'running') restartTimer();
     broadcast();
   }
-  function gameOver() { st.phase = 'over'; clearInterval(st.timer); st.piece = null; broadcast(); draw(); }
+
+  // 顶出棋盘：本地淘汰并广播。
+  function topOut() {
+    if (dead) return;
+    dead = true;
+    bus.send({ kind: 'dead' });
+    gameOver();
+  }
+
+  function gameOver() {
+    st.phase = 'over';
+    clearInterval(st.timer);
+    st.piece = null;
+    broadcast();
+    draw();
+  }
   function restartTimer() {
     clearInterval(st.timer);
     if (st.phase === 'running') st.timer = setInterval(() => step(0, 1), st.speed);
@@ -115,6 +161,7 @@
   function start() {
     st.grid = Array.from({ length: H }, () => Array(W).fill(null));
     st.bag = []; st.score = 0; st.lines = 0; st.speed = 700; st.phase = 'running'; st.lastClear = 0;
+    st.incoming = 0; dead = false;
     spawn(); restartTimer(); draw(); broadcast();
   }
   function drawGrid() {
@@ -138,7 +185,6 @@
     const size = 22;
     const ox = (nextCanvas.width - w * size) / 2 - Math.min(...xs) * size;
     const oy = (nextCanvas.height - h * size) / 2 - Math.min(...ys) * size;
-    const saved = ctx;
     cells.forEach(([x, y]) => {
       const px = ox + x * size, py = oy + y * size, s = size - 2;
       nctx.save();
@@ -152,7 +198,6 @@
       nctx.fill();
       nctx.restore();
     });
-    void saved;
   }
   function draw() {
     drawGrid();
@@ -167,7 +212,7 @@
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = 'bold 20px ' + FONT;
-      const title = st.phase === 'over' ? '游戏结束' : st.phase === 'paused' ? '已暂停' : '俄罗斯方块';
+      const title = st.phase === 'over' ? (dead ? '你已淘汰' : '游戏结束') : st.phase === 'paused' ? '已暂停' : '俄罗斯方块';
       const sub = st.phase === 'over' ? '按空格键重新开始' : st.phase === 'paused' ? '按 P 键继续' : '按空格键开始';
       ctx.fillText(title, canvas.width / 2, canvas.height / 2 - 14);
       ctx.font = '14px ' + FONT;
@@ -177,20 +222,34 @@
     document.getElementById('score').textContent = String(st.score);
     document.getElementById('lines').textContent = String(st.lines);
     document.getElementById('level').textContent = String(level());
-    document.getElementById('combo').textContent = st.lastClear >= 2 ? '本次消除 ' + st.lastClear + ' 行，连击加分！' : '';
+    const hints = [];
+    if (st.lastClear >= 2) hints.push('本次消除 ' + st.lastClear + ' 行，连击加分！');
+    if (st.incoming > 0) hints.push('待落垃圾 ' + st.incoming + ' 行');
+    document.getElementById('combo').textContent = hints.join('  ');
     drawNext();
   }
   function resetEmpty() { st.grid = Array.from({ length: H }, () => Array(W).fill(null)); }
 
   // 对战同步：每位玩家在方块锁定、开局、结束时广播自己的棋盘与分数。
   // 对手棋盘只用于展示，不参与本地判定。
-  const rivals = new Map(); // 玩家 id -> { name, grid, score, lines, over }
+  const rivals = new Map(); // 玩家 id -> { name, grid, score, lines, over, dead }
   let inRoom = false;
   let myId = null;
   function broadcast() {
     if (!inRoom) return;
-    bus.send({ kind: 'board', grid: st.grid, score: st.score, lines: st.lines, over: st.phase === 'over' });
+    bus.send({ kind: 'board', grid: st.grid, score: st.score, lines: st.lines, over: st.phase === 'over', dead: dead });
     renderRivals();
+    checkSurvivor();
+  }
+  // 最后存活者获胜：本地未淘汰、对局已开始，且其余在房间内的对手全部已淘汰。
+  function checkSurvivor() {
+    if (!inRoom || dead || st.phase === 'idle' || st.phase === 'over') return;
+    const others = [...rivals.values()];
+    if (others.length === 0) return;
+    if (others.every((r) => r.dead || r.over)) {
+      const box = document.getElementById('combo');
+      if (box) box.textContent = '所有对手已淘汰，你是最后的幸存者，获胜！';
+    }
   }
   function renderRivals() {
     const box = document.getElementById('rivals');
@@ -202,7 +261,8 @@
       card.className = 'rival';
       const title = document.createElement('div');
       title.className = 'rival-name';
-      title.textContent = r.name + '  ' + r.score + ' 分 · ' + r.lines + ' 行' + (r.over ? ' · 已结束' : '');
+      const tag = r.dead ? ' · 已淘汰' : (r.over ? ' · 已结束' : '');
+      title.textContent = r.name + '  ' + r.score + ' 分 · ' + r.lines + ' 行' + tag;
       const cv = document.createElement('canvas');
       cv.width = W * 12; cv.height = H * 12;
       const c2 = cv.getContext('2d');
@@ -217,11 +277,25 @@
   }
   bus.on('relay', (m) => {
     const d = m.data || {};
-    if (d.kind !== 'board' || !m.from) return;
+    if (!m.from) return;
     const id = m.from.id;
     if (id === myId) return;
-    rivals.set(id, { name: m.from.name, grid: d.grid, score: d.score, lines: d.lines, over: !!d.over });
+    if (d.kind === 'garbage') {
+      // 收到攻击：加入待落垃圾队列，之后在本地锁定方块时落到棋盘上。
+      if (st.phase === 'running' && !dead) { st.incoming += Math.max(0, Number(d.lines) || 0); draw(); }
+      return;
+    }
+    if (d.kind === 'dead') {
+      const prev = rivals.get(id) || { name: m.from.name, grid: [], score: 0, lines: 0 };
+      rivals.set(id, Object.assign(prev, { dead: true }));
+      renderRivals();
+      checkSurvivor();
+      return;
+    }
+    if (d.kind !== 'board') return;
+    rivals.set(id, { name: m.from.name, grid: d.grid, score: d.score, lines: d.lines, over: !!d.over, dead: !!d.dead });
     renderRivals();
+    checkSurvivor();
   });
 
   window.addEventListener('keydown', (e) => {
@@ -257,8 +331,9 @@
     const present = new Set((m.room.members || []).map((x) => x.id));
     [...rivals.keys()].forEach((id) => { if (!present.has(id)) rivals.delete(id); });
     renderRivals();
+    checkSurvivor();
   });
-  bus.on('player_left', (m) => { rivals.delete(m.id); renderRivals(); });
+  bus.on('player_left', (m) => { rivals.delete(m.id); renderRivals(); checkSurvivor(); });
   bus.on('open', () => { document.getElementById('status').textContent = '已连接'; });
   bus.on('close', () => { document.getElementById('status').textContent = '重连中'; });
   bus.connect().catch(() => { document.getElementById('status').textContent = '离线'; });
