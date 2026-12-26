@@ -3,7 +3,11 @@
 
 RFC 6455 WebSocket endpoint at /ws, HTTP static server for web/, a JSON room
 listing at /api/rooms, plus the room dispatcher and relay. Pure standard library.
+
+Port precedence: --port command-line argument, then LOBBY_PORT environment
+variable, then the default 8776.
 '''
+import argparse
 import asyncio
 import base64
 import hashlib
@@ -18,7 +22,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 HOST = os.environ.get('LOBBY_HOST', '0.0.0.0')
-PORT = int(os.environ.get('LOBBY_PORT', '8776'))
+DEFAULT_PORT = 8776
+PORT = DEFAULT_PORT
 WEB_ROOT = (Path(__file__).resolve().parent / 'web').resolve()
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 MAX_MESSAGE = 1 << 20
@@ -339,6 +344,17 @@ async def handle_client(reader, writer):
         writer.close()
 
 
+def resolve_port(argv=None):
+    '''Port precedence: --port argument, then LOBBY_PORT env var, then 8776.'''
+    parser = argparse.ArgumentParser(description='LAN Game Lobby server')
+    parser.add_argument('--port', type=int, default=None,
+                        help='listen port (overrides LOBBY_PORT; default 8776)')
+    args = parser.parse_args(argv)
+    if args.port is not None:
+        return args.port
+    return int(os.environ.get('LOBBY_PORT', str(DEFAULT_PORT)))
+
+
 async def main():
     server = await asyncio.start_server(handle_client, HOST, PORT)
     print('LAN Game Lobby listening on %s:%d' % (HOST, PORT), flush=True)
@@ -349,6 +365,7 @@ async def main():
 if __name__ == '__main__':
     if sys.version_info < (3, 12):
         print('warning: Python 3.12+ recommended', file=sys.stderr)
+    PORT = resolve_port()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
