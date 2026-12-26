@@ -1,4 +1,4 @@
-/* 五子棋：15x15 棋盘。支持认输、求和、悔棋与对局结束后的新对局，所有操作通过房间中继同步。每步限时 30 秒，超时判负；对方断线判己方获胜。 */
+/* 五子棋：15x15 棋盘。支持认输、求和、悔棋与对局结束后的新对局，所有操作通过房间中继同步。每步限时 30 秒，超时判负；对方断线判己方获胜。新对局时黑白座位互换，黑方仍先手。 */
 (function () {
   'use strict';
   const N = 15;
@@ -47,7 +47,7 @@
 
   function reset() {
     board = Array.from({ length: N }, () => Array(N).fill(0));
-    turn = 1;
+    turn = 1; // 黑方先手，无论座位如何互换
     winner = 0;
     winLine = null;
     moves = [];
@@ -378,9 +378,11 @@
     render();
   });
 
-  // New game is only offered once the current game has finished.
+  // 新对局：黑白座位互换（原黑方变白方，原白方变黑方），黑方仍先手。
+  // 本地翻转座位后发送 new_game，对方收到后同步翻转，保证两端座位互补。
   $('new-game').addEventListener('click', () => {
     if (!mySide || !winner) return;
+    mySide = other(mySide);
     reset();
     send('new_game');
     render();
@@ -476,7 +478,9 @@
         break;
       case 'new_game':
         // 只有本地对局已结束时才接受对方的新开局请求，避免对局进行中被误重置。
+        // 对方已在本地翻转过座位，这里同步翻转本端座位，保持两端互补。
         if (!winner) break;
+        if (mySide) mySide = other(mySide);
         closeDialog();
         reset();
         break;
