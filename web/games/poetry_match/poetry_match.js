@@ -13,6 +13,7 @@
   const REASON_TEXT = {
     blocked: '该牌被上层牌遮挡', tray_full: '暂存区已满，请撤销或洗牌', gone: '该牌已被收走', not_playing: '本局已结束',
   };
+  const MODE_LABEL = { race: '经典竞速（一局一题）', endless: '无尽模式' };
   const BLANK = 32;
   const GAP = 6;
   const SLOT_W = 40;
@@ -22,7 +23,8 @@
 
   let game = null;
   let round = null;
-  let mode = 'race';
+  let mode = 'endless'; // mode of the game currently on the board
+  let manualOverride = false; // true when the user picked a fixed mode instead of auto
   let currentStart = null; // { type: 'start', seed, mode }
   let inRoom = false;
   let hostId = null;
@@ -39,6 +41,11 @@
   const now = () => performance.now();
   const myName = () => bus.name || '我';
   const isHost = () => !inRoom || bus.playerId === hostId;
+
+  // Auto mode from room size: one player (or solo practice) is endless, two or more is one-round race.
+  function autoMode() {
+    return members.length > 1 ? 'race' : 'endless';
+  }
 
   // Safe element setter: silently skips when the element is absent from the page.
   function setText(id, text) {
@@ -116,6 +123,7 @@
     advanceTimer = 0;
     game = g;
     round = g.round;
+    mode = g.mode;
     finishedBy = null;
     lastPushPct = -1;
     Object.keys(rivals).forEach((k) => { delete rivals[k]; });
@@ -127,24 +135,55 @@
     renderRivals();
   }
 
+  // Keeps the dropdown showing either auto or the manual choice.
+  function refreshSelect() {
+    const sel = $('mode');
+    if (sel) sel.value = manualOverride ? mode : 'auto';
+  }
+
   // Every client derives the game from the shared seed, so race boards and endless wave sequences match everywhere.
   function applyStart(seed, m) {
-    mode = m === 'endless' ? 'endless' : 'race';
+    const want = m === 'endless' ? 'endless' : 'race';
+    setupGame(E.createGame({ mode: want, seed: seed, baseSeed: seed, wave: 1 }));
+    refreshSelect();
+  }
+
+  // Resolves the dropdown value to a concrete mode. 'auto' follows room size.
+  function resolveSelectedMode() {
     const sel = $('mode');
-    if (sel) sel.value = mode;
-    setupGame(E.createGame({ mode: mode, seed: seed, baseSeed: seed, wave: 1 }));
+    const v = sel ? sel.value : 'auto';
+    manualOverride = v !== 'auto';
+    return v === 'auto' ? autoMode() : v;
   }
 
   // Hands-free: the host only presses start (or picks a mode). No poem or topic is chosen by a person.
   function startNew() {
     if (inRoom && !isHost()) { toast('只有房主可以开始新局'); return; }
     const seed = ((Math.floor(Math.random() * 0x7fffffff) ^ Date.now()) >>> 0);
-    const sel = $('mode');
-    const m = sel ? sel.value : 'race';
+    const m = resolveSelectedMode();
     currentStart = { type: 'start', seed: seed, mode: m };
     applyStart(seed, m);
     if (inRoom) bus.send(currentStart);
-    toast(m === 'endless' ? '无尽模式开始，第 1 波' : '新局开始，诗句已随机抽取');
+    toast(m === 'endless' ? '无尽模式开始，第 1 波' : '经典竞速开始，诗句已随机抽取');
+  }
+
+  // Re-evaluates the mode after the room size changes. Returns true when a new round was started.
+  // A round in progress is never interrupted; the new mode then applies on the next new round.
+  function autoSwitch() {
+    refreshSelect();
+    const want = autoMode();
+    if (manualOverride || want === mode) return false;
+    if (game && game.state === 'PLAYING') {
+      toast('人数已变化，' + MODE_LABEL[want] + '将从下一局开始');
+      return false;
+    }
+    if (inRoom && !isHost()) {
+      toast('人数已变化，等待房主开始' + MODE_LABEL[want]);
+      return false;
+    }
+    toast('人数已变化，自动切换为' + MODE_LABEL[want]);
+    startNew();
+    return true;
   }
 
   // Endless: carry score, combo and run time into the next wave, then build a fresh poem and board.
@@ -429,10 +468,10 @@
     if (newBtn) newBtn.disabled = inRoom && !isHost();
     const modeSel = $('mode');
     if (modeSel) modeSel.disabled = inRoom && !isHost();
-    const modeText = game.mode === E.MODES.ENDLESS ? '无尽模式（各自独立闯关）' : '经典竞速';
-    setText('room-info', inRoom
-      ? '房间 ' + members.length + ' 人 · ' + modeText + ' · ' + (isHost() ? '你是房主，点击新局即可开局' : '等待房主开局')
-      : '单人练习 · ' + modeText + '（从大厅进入房间可与好友同局竞速）');
+    const how = manualOverride ? '手动' : '自动';
+    const roomText = inRoom ? members.length + ' 人' : '单人练习';
+    setText('room-info', roomText + ' · ' + how + '：' + MODE_LABEL[game.mode]
+      + (inRoom && !isHost() ? ' · 等待房主开局' : ''));
   }
 
   function handleRelay(from, d) {
@@ -443,7 +482,7 @@
       if (game && seed === game.baseSeed && m === mode) return;
       currentStart = { type: 'start', seed: seed, mode: m };
       applyStart(seed, m);
-      toast('房主已开局，' + (m === 'endless' ? '无尽模式' : '诗句已同步'));
+      toast('房主已开局，' + MODE_LABEL[m]);
     } else if (d.type === 'progress_update') {
       rivals[from.id] = {
         name: from.name, percent: d.percent, elapsed_ms: d.elapsed_ms,
@@ -466,14 +505,20 @@
       inRoom = true;
       hostId = m.room.host;
       members = m.room.members;
+      autoSwitch();
     });
     bus.on('room_updated', (m) => {
       const before = members.length;
       hostId = m.room.host;
       members = m.room.members;
-      if (isHost() && currentStart && members.length > before) bus.send(currentStart);
+      const switched = autoSwitch();
+      if (!switched && isHost() && currentStart && members.length > before) bus.send(currentStart);
     });
-    bus.on('room_left', () => { inRoom = false; members = []; });
+    bus.on('room_left', () => {
+      inRoom = false;
+      members = [];
+      autoSwitch();
+    });
     bus.on('player_left', (m) => { delete rivals[m.id]; renderRivals(); });
     bus.on('relay', (m) => handleRelay(m.from || {}, m.data));
     bus.on('error', (m) => toast(m.message || '错误'));
@@ -496,7 +541,7 @@
   const modeSel = $('mode');
   if (modeSel) {
     modeSel.addEventListener('change', () => {
-      if (inRoom && !isHost()) { modeSel.value = mode; toast('只有房主可以切换模式'); return; }
+      if (inRoom && !isHost()) { refreshSelect(); toast('只有房主可以切换模式'); return; }
       startNew();
     });
   }
@@ -515,6 +560,7 @@
   bus.on('open', () => setText('conn', '已连接'));
   bus.on('close', () => setText('conn', '重连中'));
   bindRoomEvents();
+  refreshSelect();
   setInterval(() => { if (game && game.state === 'PLAYING') pushProgress(true); }, 1000);
   setInterval(updateHud, 200);
   (function frame() { draw(); requestAnimationFrame(frame); })();
