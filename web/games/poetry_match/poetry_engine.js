@@ -1,4 +1,4 @@
-/* Poetry Match engine: pure logic, no DOM. Seeded layouts, occlusion, sentence matching, undo and shuffle. */
+/* Poetry Match engine: pure logic, no DOM. Seed-driven round selection, seeded layouts, occlusion, sentence matching, undo and shuffle. */
 (function (global) {
   'use strict';
 
@@ -11,6 +11,9 @@
   const BOARD_W = (GRID_X - 1) * STEP_X + TILE_W;
   const BOARD_H = (GRID_Y - 1) * STEP_Y + TILE_H;
   const TRAY_CAP = 7;
+  const SHORT_MAX = 60; // poems whose full text is at most this many characters are played whole
+  const EXCERPT_MIN = 30;
+  const EXCERPT_MAX = 50;
 
   function mulberry32(seed) {
     let a = seed >>> 0;
@@ -20,6 +23,51 @@
       t = Math.imul(t ^ (t >>> 15), t | 1);
       t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Pick a random contiguous run of whole sentences inside ONE poem, totalling EXCERPT_MIN..EXCERPT_MAX characters.
+  function sliceWithin(sents, rng) {
+    const n = sents.length;
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const si = Math.floor(rng() * n);
+      const picked = [];
+      let total = 0;
+      for (let j = si; j < n; j++) {
+        if (total + sents[j].length > EXCERPT_MAX) break;
+        picked.push(sents[j]);
+        total += sents[j].length;
+        if (total >= EXCERPT_MIN && rng() < 0.5) break;
+      }
+      if (total >= EXCERPT_MIN) return picked;
+    }
+    // Deterministic fallback: take sentences from the start until the minimum is reached.
+    const out = [];
+    let t = 0;
+    for (let j = 0; j < n && t < EXCERPT_MIN; j++) {
+      if (t + sents[j].length > EXCERPT_MAX) break;
+      out.push(sents[j]);
+      t += sents[j].length;
+    }
+    return out;
+  }
+
+  // Hands-free round selection. Every client calls this with the same room seed and gets the same poem,
+  // the same excerpt, and (through makeBoard) the same tile layout. Nothing here depends on the local clock.
+  function buildRound(seed) {
+    const lib = global.PoemLibrary;
+    const s = seed >>> 0;
+    const rng = mulberry32(s);
+    const idx = Math.floor(rng() * lib.POEMS.length);
+    const poem = lib.POEMS[idx];
+    const full = poem.sents.join('');
+    const excerpt = full.length > SHORT_MAX;
+    const sentences = excerpt ? sliceWithin(poem.sents, rng) : poem.sents.slice();
+    return {
+      seed: s,
+      poem: { title: poem.title, author: poem.author, dynasty: poem.dynasty },
+      sentences,
+      excerpt,
     };
   }
 
@@ -185,7 +233,7 @@
   }
 
   global.PoetryEngine = {
-    TILE_W, TILE_H, BOARD_W, BOARD_H, TRAY_CAP,
-    mulberry32, makeLayout, makeBoard, isBlocked, PoetryGame,
+    TILE_W, TILE_H, BOARD_W, BOARD_H, TRAY_CAP, SHORT_MAX,
+    mulberry32, buildRound, sliceWithin, makeLayout, makeBoard, isBlocked, PoetryGame,
   };
 })(window);
