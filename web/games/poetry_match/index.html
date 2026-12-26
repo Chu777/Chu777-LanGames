@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>诗词拼句竞速</title>
+<style>
+:root{--bg:#0b0f0d;--panel:#121a16;--line:#2c4a3c;--gold:#e8c879;--text:#dfe9e2;--muted:#8aa597;--green:#6fbf9a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0;font-weight:600;color:var(--gold)}
+.stats{display:flex;gap:12px;font-size:13px;color:var(--muted)}
+.stats b{color:var(--text);font-weight:600}
+.spacer{flex:1}
+.btn{background:transparent;border:1px solid var(--line);color:var(--text);padding:6px 10px;border-radius:6px;cursor:pointer;font-size:13px}
+.btn:hover{border-color:var(--green)}
+.btn:disabled{opacity:.4;cursor:default}
+.btn-primary{border-color:var(--green);color:var(--green)}
+a.btn{text-decoration:none}
+.progress{height:3px;background:#1a2620}
+.progress i{display:block;height:100%;width:0;background:var(--gold);transition:width .3s}
+#room-info{font-size:12px;color:var(--muted);padding:6px 12px}
+#rivals{padding:0 12px 6px;display:flex;flex-direction:column;gap:4px}
+.rival{display:grid;grid-template-columns:90px 1fr 130px;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.rname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.rbar{height:6px;background:#1a2620;border-radius:3px;overflow:hidden}
+.rbar i{display:block;height:100%;background:var(--green)}
+.rpct{text-align:right}
+#board{flex:1;width:100%;min-height:0;display:block;touch-action:manipulation;cursor:pointer}
+#toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:rgba(18,26,22,.95);border:1px solid var(--line);color:var(--gold);padding:8px 14px;border-radius:8px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.show{opacity:1}
+#rules{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px}
+#rules[hidden]{display:none}
+#rules div{max-width:460px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px;font-size:14px;line-height:1.7}
+#rules h2{margin:0 0 6px;font-size:16px;color:var(--gold)}
+</style>
+</head>
+<body>
+<header>
+  <h1>诗词拼句竞速</h1>
+  <div class="stats">
+    <span>用时 <b id="stat-time">00:00</b></span>
+    <span>步数 <b id="stat-moves">0</b></span>
+    <span>进度 <b id="stat-pct">0%</b></span>
+    <span id="stat-status">准备</span>
+  </div>
+  <div class="spacer"></div>
+  <button id="btn-new" class="btn btn-primary">新局</button>
+  <button id="btn-undo" class="btn" disabled>撤销</button>
+  <button id="btn-shuffle" class="btn">洗牌</button>
+  <button id="btn-rules" class="btn">玩法</button>
+  <a class="btn" href="/">大厅</a>
+</header>
+<div class="progress"><i id="progress-fill"></i></div>
+<div id="room-info"></div>
+<div id="rivals"></div>
+<canvas id="board"></canvas>
+<div id="toast"></div>
+<div id="rules" hidden>
+  <div>
+    <h2>玩法说明</h2>
+    <p>上方为诗句空格，按原诗顺序填入。点击盘面上未被遮挡的牌：若是下一个需要的字，直接填入空格；否则进入底部暂存区（最多 7 张）。暂存区中的牌会在轮到其字时自动填入。</p>
+    <p>被上层牌压住的牌不可点击，取走上层牌后即可露出。暂存区满且无可用的下一个字时进入卡住状态，可撤销或洗牌继续。</p>
+    <p>局域网房间内由房主开局，所有人盘面相同；进度实时同步，先完成全部诗句者获胜。</p>
+    <p>点击任意处关闭。</p>
+  </div>
+</div>
+<script src="../../sdk.js"></script>
+<script src="poems.js"></script>
+<script src="poetry_engine.js"></script>
+<script src="poetry_match.js"></script>
+</body>
+</html>
