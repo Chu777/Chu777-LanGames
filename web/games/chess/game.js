@@ -1,4 +1,4 @@
-/* 中国象棋客户端：Canvas 绘制，走子通过 GameBus 同步。认输、悔棋、对局结束后新开局均在这里处理。 */
+/* 中国象棋客户端：Canvas 绘制，走子通过 GameBus 同步。认输、悔棋、对局结束后新开局均在这里处理。每步限时 60 秒，超时判负；对方断线判己方获胜。 */
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -15,12 +15,15 @@
     checkmate: '将死',
     'stalemate (counts as loss in xiangqi)': '困毙，依象棋规则判负',
     '认输': '认输',
+    '超时': '超时判负',
+    '对方断线': '对方断线',
   };
   const PIECE_FONT = 'bold 26px "Noto Serif SC", STSong, SimSun, serif';
   // 木纹配色
   const WOOD_LIGHT = '#c8a165', WOOD_DARK = '#b58848';
   const INK = '#3b2a14';
   const FRAME = '#6b4423';
+  const TURN_MS = 60000;
 
   const bus = GameBus.fromLocation('chess');
   const fresh = () => ({ board: Xiangqi.initial(), turn: 'r', check: false, winner: null, reason: null });
@@ -37,6 +40,12 @@
   let undoFrom = null;    // 对方发来的悔棋请求（步数）
   let roomName = '';
   let meId = null;
+  let memberCount = 0;
+  let oppId = null;       // 对手的玩家 ID（仅在我方入座时有效）
+  // 计时器：clockKey 标识当前回合（步数 + 行动方 + 是否结束），clockStart 为本地首次观察到该回合的时间
+  let clockKey = '';
+  let clockStart = 0;
+  let firedKey = '';
 
   const over = () => !!state.winner;
   // 视角：黑方执子时整盘旋转 180 度，黑方在下、红方在上。
@@ -209,13 +218,34 @@
       state.turn !== mySide && hist[hist.length - 1].turn === mySide;
   }
 
+  // 计时：对局进行中且双方都在房间内时，为当前行动方计时 60 秒。
+  function touchClock() {
+    if (over() || !mySide || memberCount < 2) {
+      clockKey = '';
+      return;
+    }
+    const key = hist.length + ':' + state.turn;
+    if (key !== clockKey) {
+      clockKey = key;
+      clockStart = Date.now();
+    }
+  }
+
+  function remainingSecs() {
+    if (!clockKey) return null;
+    return Math.max(0, Math.ceil((clockStart + TURN_MS - Date.now()) / 1000));
+  }
+
   function render() {
+    touchClock();
     drawBoard();
     let text;
     if (state.winner) {
       text = SIDE[state.winner] + '获胜（' + (REASON[state.reason] || state.reason || '对局结束') + '）';
     } else {
       text = '轮到' + SIDE[state.turn] + '走子' + (state.check ? '（将军）' : '');
+      const secs = remainingSecs();
+      if (secs !== null) text += '，剩余 ' + secs + ' 秒';
     }
     $('turn').textContent = text;
     $('side').textContent = mySide ? '你执' + SIDE[mySide] + (flipped() ? '（棋盘已翻转，你在下方）' : '（你在下方）') : '旁观中';
@@ -289,10 +319,43 @@
     render();
   }
 
+  // 超时判负：仅当超时方仍是行动方且步数一致时生效，防止过期广播误判。
+  function timeoutLoss(side, n) {
+    if (over() || state.turn !== side || hist.length !== n) return;
+    state = Object.assign({}, state, { winner: opp(side), reason: '超时' });
+  }
+
+  // 任一客户端检测到超时即广播；各端按同一步数校验后判负，超时方即使断线也不会卡住对局。
+  function checkClock() {
+    if (!clockKey || over() || firedKey === clockKey) return;
+    if (Date.now() - clockStart < TURN_MS) return;
+    firedKey = clockKey;
+    const side = state.turn;
+    const n = hist.length;
+    bus.send({ kind: 'timeout', side: side, n: n });
+    timeoutLoss(side, n);
+    render();
+  }
+
+  // 对手离开房间且对局未结束：我方判胜（对方断线认负）。
+  function trackRoom(room) {
+    memberCount = room.members.length;
+    if (!mySide) { oppId = null; return; }
+    const oppIdx = mySide === 'r' ? 1 : 0;
+    const cur = room.members[oppIdx] ? room.members[oppIdx].id : null;
+    if (oppId && !room.members.some((x) => x.id === oppId) && !over()) {
+      state = Object.assign({}, state, { winner: mySide, reason: '对方断线' });
+      bus.send({ kind: 'forfeit', side: mySide });
+      render();
+    }
+    oppId = cur;
+  }
+
   function newGame() {
     if (!over()) return;
     state = fresh(); hist = []; selected = null; legal = []; lastMove = null;
     undoAsked = null; undoFrom = null;
+    clockKey = ''; firedKey = '';
     bus.send({ kind: 'reset' });
     render();
   }
@@ -329,6 +392,7 @@
       mySide = idx === 0 ? 'r' : (idx === 1 ? 'b' : null);
     }
     $('status').textContent = '已在房间中';
+    trackRoom(m.room);
     render();
   });
   bus.on('room_updated', (m) => {
@@ -337,6 +401,7 @@
       const idx = m.room.members.findIndex((x) => x.id === meId);
       mySide = idx === 0 ? 'r' : (idx === 1 ? 'b' : null);
     }
+    trackRoom(m.room);
     render();
   });
   bus.on('relay', (m) => {
@@ -345,6 +410,10 @@
       applyMove(d.from, d.to, d.side);
     } else if (d.kind === 'resign') {
       if (!over()) state = Object.assign({}, state, { winner: opp(d.side), reason: '认输' });
+    } else if (d.kind === 'timeout') {
+      timeoutLoss(d.side, d.n);
+    } else if (d.kind === 'forfeit') {
+      if (!over()) state = Object.assign({}, state, { winner: d.side, reason: '对方断线' });
     } else if (d.kind === 'undo_req') {
       if (mySide && !over() && state.turn === mySide && hist.length === d.n) undoFrom = d.n;
       else bus.send({ kind: 'undo_no', n: d.n });
@@ -360,6 +429,7 @@
       if (over()) {
         state = fresh(); hist = []; selected = null; legal = []; lastMove = null;
         undoAsked = null; undoFrom = null;
+        clockKey = ''; firedKey = '';
       }
     }
     render();
@@ -370,4 +440,5 @@
 
   bus.connect().catch(() => { $('status').textContent = '离线'; });
   render();
+  setInterval(() => { checkClock(); render(); }, 500);
 })();
