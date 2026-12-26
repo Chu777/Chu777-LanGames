@@ -8,6 +8,7 @@
   const GAME_NAMES = {
     chess: '中国象棋', gomoku: '五子棋', doudizhu: '斗地主', guandan: '掼蛋', mahjong: '四人麻将',
     tractor: '升级/拖拉机', snake: '贪吃蛇', tetris: '俄罗斯方块', ludo: '飞行棋', monopoly: '大富翁',
+    poetry_match: '诗词拼句竞速',
   };
   const GAME_HINTS = {
     chess: '中国象棋：2 人对弈。支持认输与悔棋（需对方同意），对局结束后可开新局。',
@@ -15,6 +16,7 @@
     mahjong: '四人麻将：4 人。弃牌池公开显示在中央，点击自己手牌中的牌即可打出。',
     ludo: '飞行棋：2 至 4 人。房间坐满后才能开始。掷出 6 才能起飞，踩到对手会把对方送回机库。',
     monopoly: '大富翁：2 至 4 人。买地、建房、收租，把对手逼到破产即可获胜。',
+    poetry_match: '诗词拼句竞速：1 至 4 人。诗句由房间种子随机抽取，所有人同局竞速，先拼完全部诗句者获胜。',
   };
 
   const bus = new GameBus({ name: savedName });
