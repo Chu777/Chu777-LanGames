@@ -1,4 +1,4 @@
-/* Poetry Match UI: canvas rendering, input, LAN race sync over GameBus. Logic lives in poetry_engine.js. */
+/* Poetry Match UI: canvas rendering, input, Race and Endless modes, LAN sync over GameBus. Logic lives in poetry_engine.js. */
 (function () {
   'use strict';
   const E = window.PoetryEngine;
@@ -18,14 +18,17 @@
   const SLOT_W = 40;
   const SLOT_H = 46;
   const TRAY_H = 84;
+  const WAVE_PAUSE_MS = 1400;
 
   let game = null;
   let round = null;
-  let currentStart = null; // { type: 'start', seed }
+  let mode = 'race';
+  let currentStart = null; // { type: 'start', seed, mode }
   let inRoom = false;
   let hostId = null;
   let members = [];
   let finishedBy = null;
+  let advanceTimer = 0;
   const rivals = {};
   const view = { s: 1, ox: 0, oy: 0, W: 0, H: 0, cap: 10, panelH: 0 };
   let lastPushPct = -1;
@@ -107,33 +110,58 @@
     view.oy = top + (avail - E.BOARD_H * view.s) / 2;
   }
 
-  // Every client derives the poem, excerpt and board from the shared seed, so the race is identical everywhere.
-  function loadRound(seed) {
-    round = E.buildRound(seed);
-    const chars = round.sentences.join('').split('');
-    game = new E.PoetryGame({
-      seed: round.seed,
-      chars,
-      sentenceLens: round.sentences.map((s) => s.length),
-    });
+  // Installs a freshly created game (race or endless wave) and refreshes the page for it.
+  function setupGame(g) {
+    clearTimeout(advanceTimer);
+    advanceTimer = 0;
+    game = g;
+    round = g.round;
     finishedBy = null;
     lastPushPct = -1;
     Object.keys(rivals).forEach((k) => { delete rivals[k]; });
     const p = round.poem;
+    const wave = g.mode === E.MODES.ENDLESS ? '  ·  第 ' + g.wave + ' 波' : '';
     setText('poem-title', '《' + p.title + '》 ' + p.author + ' · ' + p.dynasty
-      + (round.excerpt ? '（节选）' : '（全文）'));
+      + (round.excerpt ? '（节选）' : '（全文）') + wave);
     layout();
     renderRivals();
   }
 
-  // Hands-free: the host only presses start. No poem or topic is chosen by a person.
-  function newRound() {
+  // Every client derives the game from the shared seed, so race boards and endless wave sequences match everywhere.
+  function applyStart(seed, m) {
+    mode = m === 'endless' ? 'endless' : 'race';
+    const sel = $('mode');
+    if (sel) sel.value = mode;
+    setupGame(E.createGame({ mode: mode, seed: seed, baseSeed: seed, wave: 1 }));
+  }
+
+  // Hands-free: the host only presses start (or picks a mode). No poem or topic is chosen by a person.
+  function startNew() {
     if (inRoom && !isHost()) { toast('只有房主可以开始新局'); return; }
     const seed = ((Math.floor(Math.random() * 0x7fffffff) ^ Date.now()) >>> 0);
-    currentStart = { type: 'start', seed: seed };
-    loadRound(seed);
+    const sel = $('mode');
+    const m = sel ? sel.value : 'race';
+    currentStart = { type: 'start', seed: seed, mode: m };
+    applyStart(seed, m);
     if (inRoom) bus.send(currentStart);
-    toast('新局开始，诗句已随机抽取');
+    toast(m === 'endless' ? '无尽模式开始，第 1 波' : '新局开始，诗句已随机抽取');
+  }
+
+  // Endless: carry score, combo and run time into the next wave, then build a fresh poem and board.
+  function advanceWave() {
+    advanceTimer = 0;
+    if (!game || game.mode !== E.MODES.ENDLESS || game.state !== 'WON') return;
+    const carry = game.elapsed(now());
+    setupGame(E.createGame({
+      mode: E.MODES.ENDLESS,
+      baseSeed: game.baseSeed,
+      wave: game.wave + 1,
+      score: game.score,
+      combo: game.combo,
+      bestCombo: game.bestCombo,
+      carry: carry,
+    }));
+    toast('第 ' + game.wave + ' 波开始');
   }
 
   function pushProgress(force) {
@@ -145,15 +173,28 @@
     lastPushAt = t;
     bus.send({
       type: 'progress_update',
+      mode: game.mode,
       matched: game.matched,
       total: game.total,
       percent: pct,
       elapsed_ms: Math.round(game.elapsed(t)),
       status: game.state,
+      wave: game.wave,
+      score: game.score,
     });
   }
 
   function afterAction() {
+    if (game.mode === E.MODES.ENDLESS) {
+      if (game.state === 'WON' && !advanceTimer) {
+        beep(988, 0.3);
+        setTimeout(() => beep(1318, 0.4), 120);
+        toast('第 ' + game.wave + ' 波完成！+' + game.waveBonus);
+        advanceTimer = setTimeout(advanceWave, WAVE_PAUSE_MS);
+      }
+      pushProgress(true);
+      return;
+    }
     if (game.state === 'WON' && !finishedBy) {
       finishedBy = myName();
       if (inRoom) bus.send({ type: 'match_victory', winner: myName() });
@@ -173,11 +214,13 @@
     return -1;
   }
 
-  function rectTile(x, y, w, h, ch, blocked) {
+  // depth: 0 = bottom layer, 1 = top layer. Lower tiles get deeper shadow and a darker tint.
+  function rectTile(x, y, w, h, ch, blocked, depth) {
+    const d = depth === undefined ? 1 : depth;
     const r = Math.min(w, h) * 0.16;
     const face = h * 0.86;
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    rr(x + 1.5, y + 3, w, h, r);
+    ctx.fillStyle = 'rgba(0,0,0,' + (0.3 + 0.2 * d).toFixed(2) + ')';
+    rr(x + 1.5, y + 2 + 3 * d, w, h, r);
     ctx.fill();
     ctx.fillStyle = '#14402f';
     rr(x, y, w, h, r);
@@ -188,6 +231,11 @@
     ctx.fillStyle = grad;
     rr(x, y, w, face, r);
     ctx.fill();
+    if (d < 1) {
+      ctx.fillStyle = 'rgba(0,0,0,' + ((1 - d) * 0.18).toFixed(2) + ')';
+      rr(x, y, w, face, r);
+      ctx.fill();
+    }
     ctx.strokeStyle = 'rgba(255,255,255,0.8)';
     ctx.lineWidth = Math.max(1, w * 0.03);
     rr(x + 1, y + 1, w - 2, face - 2, r);
@@ -243,12 +291,15 @@
   }
 
   function drawBoard() {
+    let maxLayer = 0;
+    game.tiles.forEach((t) => { if (!t.removed && t.layer > maxLayer) maxLayer = t.layer; });
     const sorted = game.tiles.filter((t) => !t.removed).sort((a, b) => a.layer - b.layer);
     for (const t of sorted) {
       const blocked = E.isBlocked(t, game.tiles);
+      const depth = maxLayer > 0 ? t.layer / maxLayer : 1;
       rectTile(
         view.ox + t.px * view.s, view.oy + t.py * view.s,
-        E.TILE_W * view.s, E.TILE_H * view.s, t.char, blocked
+        E.TILE_W * view.s, E.TILE_H * view.s, t.char, blocked, depth
       );
     }
   }
@@ -272,7 +323,7 @@
       ctx.lineWidth = 1.5;
       ctx.stroke();
       if (i < game.tray.length) {
-        rectTile(x + 2, y + 2, SLOT_W - 4, SLOT_H - 4, game.tiles[game.tray[i]].char, false);
+        rectTile(x + 2, y + 2, SLOT_W - 4, SLOT_H - 4, game.tiles[game.tray[i]].char, false, 1);
       }
     }
     ctx.lineWidth = 1;
@@ -280,9 +331,17 @@
 
   function drawOverlay() {
     let text = '';
-    if (game.state === 'WON') text = '完成！用时 ' + fmt(game.final);
-    else if (game.state === 'LOCKED') text = '卡住了：撤销或洗牌继续';
-    else if (game.state === 'FAILED') text = '对手已先完成诗句';
+    if (game.state === 'WON') {
+      text = game.mode === E.MODES.ENDLESS
+        ? '第 ' + game.wave + ' 波完成 +' + game.waveBonus
+        : '完成！用时 ' + fmt(game.final);
+    } else if (game.state === 'LOCKED') {
+      text = game.mode === E.MODES.ENDLESS
+        ? '游戏结束 · 得分 ' + game.score + '（可撤销或洗牌继续）'
+        : '卡住了：撤销或洗牌继续';
+    } else if (game.state === 'FAILED') {
+      text = '对手已先完成诗句';
+    }
     if (!text) return;
     ctx.fillStyle = 'rgba(8,12,10,0.7)';
     ctx.fillRect(0, view.H / 2 - 30, view.W, 60);
@@ -337,7 +396,8 @@
       bar.append(fill);
       const pct = document.createElement('span');
       pct.className = 'rpct';
-      pct.textContent = r.percent + '% · ' + fmt(r.elapsed_ms);
+      const prefix = r.mode === E.MODES.ENDLESS ? '第' + r.wave + '波 · ' + r.score + '分 · ' : '';
+      pct.textContent = prefix + r.percent + '% · ' + fmt(r.elapsed_ms);
       row.append(name, bar, pct);
       box.append(row);
     });
@@ -348,8 +408,16 @@
     setText('stat-time', fmt(game.elapsed(now())));
     setText('stat-moves', String(game.moves));
     setText('stat-pct', game.percent() + '%');
+    setText('stat-wave', game.mode === E.MODES.ENDLESS ? String(game.wave) : '-');
+    setText('stat-score', game.mode === E.MODES.ENDLESS ? String(game.score) : '-');
+    setText('stat-combo', String(game.combo));
     let status = STATUS_TEXT[game.state] || game.state;
-    if (finishedBy && game.state !== 'WON') status = finishedBy + ' 先完成';
+    if (game.mode === E.MODES.ENDLESS) {
+      if (game.state === 'LOCKED') status = '游戏结束';
+      else if (game.state === 'WON') status = '本波完成';
+    } else if (finishedBy && game.state !== 'WON') {
+      status = finishedBy + ' 先完成';
+    }
     setText('stat-status', status);
     const fill = $('progress-fill');
     if (fill) fill.style.width = game.percent() + '%';
@@ -359,28 +427,37 @@
     if (shuffle) shuffle.disabled = game.state === 'WON';
     const newBtn = $('btn-new');
     if (newBtn) newBtn.disabled = inRoom && !isHost();
+    const modeSel = $('mode');
+    if (modeSel) modeSel.disabled = inRoom && !isHost();
+    const modeText = game.mode === E.MODES.ENDLESS ? '无尽模式（各自独立闯关）' : '经典竞速';
     setText('room-info', inRoom
-      ? '房间 ' + members.length + ' 人 · ' + (isHost() ? '你是房主，点击新局即可随机开局' : '等待房主开局')
-      : '单人练习（从大厅进入房间可与好友同局竞速）');
+      ? '房间 ' + members.length + ' 人 · ' + modeText + ' · ' + (isHost() ? '你是房主，点击新局即可开局' : '等待房主开局')
+      : '单人练习 · ' + modeText + '（从大厅进入房间可与好友同局竞速）');
   }
 
   function handleRelay(from, d) {
     if (!d || typeof d !== 'object') return;
     if (d.type === 'start') {
       const seed = Number(d.seed) >>> 0;
-      if (game && seed === game.seed) return;
-      currentStart = { type: 'start', seed: seed };
-      loadRound(seed);
-      toast('房主已开局，诗句已同步');
+      const m = d.mode === 'endless' ? 'endless' : 'race';
+      if (game && seed === game.baseSeed && m === mode) return;
+      currentStart = { type: 'start', seed: seed, mode: m };
+      applyStart(seed, m);
+      toast('房主已开局，' + (m === 'endless' ? '无尽模式' : '诗句已同步'));
     } else if (d.type === 'progress_update') {
-      rivals[from.id] = { name: from.name, percent: d.percent, elapsed_ms: d.elapsed_ms };
+      rivals[from.id] = {
+        name: from.name, percent: d.percent, elapsed_ms: d.elapsed_ms,
+        mode: d.mode, wave: d.wave, score: d.score,
+      };
       renderRivals();
     } else if (d.type === 'match_victory') {
-      if (!finishedBy) finishedBy = d.winner || from.name;
-      if (game && (game.state === 'READY' || game.state === 'PLAYING' || game.state === 'LOCKED')) {
-        game.state = 'FAILED';
+      if (game && game.mode === E.MODES.RACE) {
+        if (!finishedBy) finishedBy = d.winner || from.name;
+        if (game.state === 'READY' || game.state === 'PLAYING' || game.state === 'LOCKED') {
+          game.state = 'FAILED';
+        }
+        toast((d.winner || from.name) + ' 率先完成');
       }
-      toast((d.winner || from.name) + ' 率先完成');
     }
   }
 
@@ -415,7 +492,14 @@
     afterAction();
   });
 
-  $('btn-new').addEventListener('click', newRound);
+  $('btn-new').addEventListener('click', startNew);
+  const modeSel = $('mode');
+  if (modeSel) {
+    modeSel.addEventListener('change', () => {
+      if (inRoom && !isHost()) { modeSel.value = mode; toast('只有房主可以切换模式'); return; }
+      startNew();
+    });
+  }
   $('btn-undo').addEventListener('click', () => {
     if (!game) return;
     if (game.undo(now())) { toast('已撤销一步'); afterAction(); } else toast('没有可撤销的操作');
