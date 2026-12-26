@@ -1,4 +1,4 @@
-/* 飞行棋：四色棋盘，掷骰子、选择飞机、跳板与撞机规则，状态通过房间同步。 */
+/* 飞行棋：四色棋盘，掷骰子、选择飞机、跳板与撞机规则，状态通过房间同步。每回合限时 30 秒，超时自动移动或跳过，防止对局卡死。 */
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -23,6 +23,7 @@
   const QUAD = [[9, 9], [0, 9], [0, 0], [9, 0]];
   const BASE = QUAD.map(([x, y]) => [x + 2.5, y + 2.5]);
   const BASE_OFF = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+  const TURN_MS = 30000;
   const FONT = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
   const ERRORS = {
     'room is full': '房间已满',
@@ -42,6 +43,10 @@
   let state = null;
   let busy = false;
   let lastKey = '';
+  // 回合计时：clockKey 标识当前回合（序号 + 行动色 + 阶段），clockStart 为本地首次观察到该回合的时间
+  let clockKey = '';
+  let clockStart = 0;
+  let firedKey = '';
 
   // 颜色混合：t > 0 向白色提亮，t < 0 向黑色压暗
   function mix(hex, t) {
@@ -80,6 +85,7 @@
       pieces: [0, 1, 2, 3].map(() => [-1, -1, -1, -1]),
       winner: -1,
       seq: 0,
+      auto: false,
       msg: NAMES[colors[0]] + '待掷骰子',
     };
   }
@@ -335,6 +341,11 @@
     return !!state && state.stage !== 'over' && !busy && ownerId(state, state.turn) === me;
   }
 
+  function remainingSecs() {
+    if (!state || state.stage === 'over' || members.length < 2 || !clockKey) return null;
+    return Math.max(0, Math.ceil((clockStart + TURN_MS - Date.now()) / 1000));
+  }
+
   function render() {
     drawBoard(state);
     drawTokens(state);
@@ -346,16 +357,20 @@
     $('reset').hidden = !(state && state.stage === 'over' && members.length && members[0].id === me);
     $('room-label').textContent = room ? room.name : '未加入房间';
     $('dot').className = 'dot' + (room ? ' on' : '');
+    const secs = remainingSecs();
+    const timerText = secs === null ? '' : '（剩余 ' + secs + ' 秒）';
     if (!room) {
       $('turn').textContent = '请先在大厅加入或创建房间';
-    } else if (members.length < 2) {
+    } else if (!state && members.length < 2) {
       $('turn').textContent = '等待至少 2 名玩家';
     } else if (!state) {
       $('turn').textContent = '正在开始';
     } else if (state.stage === 'over') {
       $('turn').textContent = NAMES[state.winner] + '赢得本局';
+    } else if (members.length < 2) {
+      $('turn').textContent = '等待至少 2 名玩家（对局保留，暂停中）';
     } else {
-      $('turn').textContent = NAMES[state.turn] + (mine ? '（你）行动中' : '行动中');
+      $('turn').textContent = NAMES[state.turn] + (mine ? '（你）行动中' : '行动中') + timerText;
     }
     $('hint').textContent = mustMove ? '点击高亮的飞机进行移动' : (mine && state && state.stage === 'roll' ? '请掷骰子' : '');
     $('log').textContent = state ? state.msg : '';
@@ -382,6 +397,7 @@
   function commit(st) {
     st.by = state ? state.turn : st.turn;
     st.seq = (state ? state.seq : 0) + 1;
+    st.auto = false;
     state = st;
     bus.send({ t: 'sync', state: st });
     render();
@@ -439,24 +455,72 @@
     render();
   }
 
+  // 超时自动操作：掷骰阶段直接跳过回合；移动阶段自动移动第一架可走的飞机。
+  // 任一在线成员都可广播该操作，其他端按 auto 规则校验后应用，断线的行动方不会卡住对局。
+  function autoAct() {
+    const key = clockKey;
+    if (!state || state.stage === 'over' || firedKey === key) return;
+    firedKey = key;
+    const st = clone(state);
+    const legal = st.stage === 'move' ? legalMoves(st) : [];
+    if (legal.length) {
+      st.msg = NAMES[st.turn] + '超时，自动移动飞机';
+      applyMove(st, legal[0]);
+    } else {
+      st.msg = NAMES[st.turn] + '超时，自动跳过';
+      passTurn(st);
+    }
+    st.by = state.turn;
+    st.seq = state.seq + 1;
+    st.auto = true;
+    state = st;
+    bus.send({ t: 'sync', state: st });
+    render();
+  }
+
+  // 回合计时器：每 500ms 检查一次，回合超过 30 秒即触发自动操作。
+  function tickClock() {
+    if (!state || state.stage === 'over' || members.length < 2) {
+      clockKey = '';
+      return;
+    }
+    const key = state.seq + ':' + state.turn + ':' + state.stage;
+    if (key !== clockKey) {
+      clockKey = key;
+      clockStart = Date.now();
+      return;
+    }
+    if (Date.now() - clockStart >= TURN_MS) autoAct();
+  }
+
   function isAuthorised(fromId, st) {
     if (!members.length || !st || !Array.isArray(st.colors)) return false;
+    if (!members.some((p) => p.id === fromId)) return false;
+    if (st.auto) {
+      // 超时操作：必须紧接当前状态，且由当前行动方超时产生
+      return !!state && st.seq === state.seq + 1 && st.by === state.turn;
+    }
     if (state && st.seq < state.seq) return false;
     if (fromId === members[0].id) return true;
     return fromId === ownerId(st, st.by);
   }
 
+  // 对局进行中成员变化（加入、离开）不重置对局；只有没有对局或对局已结束时才开新局。
   function bootstrap() {
-    if (members.length < 2 || members.length > 4) {
-      state = null;
-      lastKey = '';
+    if (members.length < 2) {
+      if (!state || state.stage === 'over') {
+        state = null;
+        lastKey = '';
+      }
       render();
       return;
     }
-    const key = members.map((m) => m.id).join(',');
-    if (key !== lastKey) {
-      lastKey = key;
-      if (members[0].id === me) newGame();
+    if (!state || state.stage === 'over') {
+      const key = members.map((m) => m.id).join(',');
+      if (key !== lastKey) {
+        lastKey = key;
+        if (members[0].id === me) newGame();
+      }
     }
     render();
   }
@@ -486,6 +550,7 @@
     members = [];
     state = null;
     lastKey = '';
+    clockKey = '';
     render();
   });
   bus.on('error', (m) => { $('hint').textContent = ERRORS[m.message] || '操作失败，请稍后重试'; });
@@ -498,6 +563,7 @@
   });
 
   render();
+  setInterval(() => { tickClock(); render(); }, 500);
   bus.connect().catch(() => { $('status').textContent = '离线'; });
   bus.raw({ type: 'list_rooms' });
 })();
