@@ -2,7 +2,6 @@
 (function () {
   'use strict';
   const E = window.PoetryEngine;
-  const LIB = window.PoemLibrary;
   const $ = (id) => document.getElementById(id);
   const canvas = $('board');
   const ctx = canvas.getContext('2d');
@@ -22,7 +21,7 @@
 
   let game = null;
   let round = null;
-  let currentStart = null;
+  let currentStart = null; // { type: 'start', seed }
   let inRoom = false;
   let hostId = null;
   let members = [];
@@ -101,36 +100,33 @@
     view.oy = top + (avail - E.BOARD_H * view.s) / 2;
   }
 
-  function loadRound(info) {
-    round = info;
-    const chars = info.sentences.join('').split('');
+  // Every client derives the poem, excerpt and board from the shared seed, so the race is identical everywhere.
+  function loadRound(seed) {
+    round = E.buildRound(seed);
+    const chars = round.sentences.join('').split('');
     game = new E.PoetryGame({
-      seed: info.seed,
+      seed: round.seed,
       chars,
-      sentenceLens: info.sentences.map((s) => s.length),
+      sentenceLens: round.sentences.map((s) => s.length),
     });
     finishedBy = null;
     lastPushPct = -1;
     Object.keys(rivals).forEach((k) => { delete rivals[k]; });
-    $('poem-title').textContent = '《' + info.poem.title + '》 ' + info.poem.author + ' · ' + info.poem.dynasty;
+    const p = round.poem;
+    $('poem-title').textContent = '《' + p.title + '》 ' + p.author + ' · ' + p.dynasty
+      + (round.excerpt ? '（节选）' : '（全文）');
     layout();
     renderRivals();
   }
 
+  // Hands-free: the host only presses start. No poem or topic is chosen by a person.
   function newRound() {
     if (inRoom && !isHost()) { toast('只有房主可以开始新局'); return; }
-    const rng = E.mulberry32((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
-    const stanza = LIB.sliceStanza(rng, 30, 50);
-    const info = {
-      type: 'start',
-      seed: Math.floor(rng() * 0x7fffffff),
-      poem: stanza.poem,
-      sentences: stanza.sentences,
-    };
-    currentStart = info;
-    loadRound(info);
-    if (inRoom) bus.send(info);
-    toast('新局开始');
+    const seed = ((Math.floor(Math.random() * 0x7fffffff) ^ Date.now()) >>> 0);
+    currentStart = { type: 'start', seed: seed };
+    loadRound(seed);
+    if (inRoom) bus.send(currentStart);
+    toast('新局开始，诗句已随机抽取');
   }
 
   function pushProgress(force) {
@@ -297,7 +293,7 @@
       setFont(18);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('点击“新局”开始拼诗（房主开局后，同房间成员同步同一盘面）', view.W / 2, view.H / 2);
+      ctx.fillText('点击“新局”开始拼诗（诗句由房间种子自动抽取，房间内所有人同局）', view.W / 2, view.H / 2);
       return;
     }
     drawPanel();
@@ -316,6 +312,7 @@
     return -1;
   }
 
+  const rivals = {};
   function renderRivals() {
     const box = $('rivals');
     box.textContent = '';
@@ -352,17 +349,18 @@
     $('btn-shuffle').disabled = game.state === 'WON';
     $('btn-new').disabled = inRoom && !isHost();
     $('room-info').textContent = inRoom
-      ? '房间 ' + members.length + ' 人 · ' + (isHost() ? '你是房主，可开新局' : '等待房主开局')
+      ? '房间 ' + members.length + ' 人 · ' + (isHost() ? '你是房主，点击新局即可随机开局' : '等待房主开局')
       : '单人练习（从大厅进入房间可与好友同局竞速）';
   }
 
   function handleRelay(from, d) {
     if (!d || typeof d !== 'object') return;
     if (d.type === 'start') {
-      if (game && d.seed === game.seed && d.sentences.join('') === game.chars.join('')) return;
-      currentStart = d;
-      loadRound(d);
-      toast('房主已开局');
+      const seed = Number(d.seed) >>> 0;
+      if (game && seed === game.seed) return;
+      currentStart = { type: 'start', seed: seed };
+      loadRound(seed);
+      toast('房主已开局，诗句已同步');
     } else if (d.type === 'progress_update') {
       rivals[from.id] = { name: from.name, percent: d.percent, elapsed_ms: d.elapsed_ms };
       renderRivals();
@@ -419,8 +417,8 @@
   $('rules').addEventListener('click', () => { $('rules').hidden = true; });
   window.addEventListener('resize', () => { layout(); draw(); });
 
-  bus.on('open', () => $('conn').textContent = '已连接');
-  bus.on('close', () => $('conn').textContent = '重连中');
+  bus.on('open', () => { $('conn').textContent = '已连接'; });
+  bus.on('close', () => { $('conn').textContent = '重连中'; });
   bindRoomEvents();
   setInterval(() => { if (game && game.state === 'PLAYING') pushProgress(true); }, 1000);
   setInterval(updateHud, 200);
