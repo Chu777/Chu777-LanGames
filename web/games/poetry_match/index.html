@@ -28,6 +28,7 @@ a.btn{text-decoration:none}
 .rbar{height:6px;background:#1a2620;border-radius:3px;overflow:hidden}
 .rbar i{display:block;height:100%;background:var(--green)}
 .rpct{text-align:right}
+#poem-title{font-size:12px;color:var(--gold);padding:4px 12px 0}
 #board{flex:1;width:100%;min-height:0;display:block;touch-action:manipulation;cursor:pointer}
 #toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:rgba(18,26,22,.95);border:1px solid var(--line);color:var(--gold);padding:8px 14px;border-radius:8px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s}
 #toast.show{opacity:1}
@@ -55,15 +56,17 @@ a.btn{text-decoration:none}
 </header>
 <div class="progress"><i id="progress-fill"></i></div>
 <div id="room-info"></div>
+<div id="poem-title"></div>
 <div id="rivals"></div>
 <canvas id="board"></canvas>
 <div id="toast"></div>
 <div id="rules" hidden>
   <div>
     <h2>玩法说明</h2>
+    <p>诗句由系统根据房间种子随机抽取，无需人工选题。短诗（绝句、小令等）整首为一局；长篇诗词则随机截取 30 至 50 字的连续节选。房间内所有人使用同一种子，得到相同的诗句与牌局。</p>
     <p>上方为诗句空格，按原诗顺序填入。点击盘面上未被遮挡的牌：若是下一个需要的字，直接填入空格；否则进入底部暂存区（最多 7 张）。暂存区中的牌会在轮到其字时自动填入。</p>
     <p>被上层牌压住的牌不可点击，取走上层牌后即可露出。暂存区满且无可用的下一个字时进入卡住状态，可撤销或洗牌继续。</p>
-    <p>局域网房间内由房主开局，所有人盘面相同；进度实时同步，先完成全部诗句者获胜。</p>
+    <p>先完成全部诗句者获胜，进度实时同步给房间内其他玩家。</p>
     <p>点击任意处关闭。</p>
   </div>
 </div>
