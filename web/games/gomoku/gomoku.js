@@ -1,4 +1,4 @@
-/* 五子棋：15x15 棋盘。支持认输、求和、悔棋与对局结束后的新对局，所有操作通过房间中继同步。 */
+/* 五子棋：15x15 棋盘。支持认输、求和、悔棋与对局结束后的新对局，所有操作通过房间中继同步。每步限时 30 秒，超时判负；对方断线判己方获胜。 */
 (function () {
   'use strict';
   const N = 15;
@@ -7,6 +7,7 @@
   const SIZE = PAD * 2 + CELL * (N - 1);
   const COLS = 'ABCDEFGHJKLMNOP';
   const STARS = [[3, 3], [11, 3], [3, 11], [11, 11], [7, 7]];
+  const TURN_MS = 30000;
   const ERRORS = {
     'room is full': '房间已满',
     'room not found': '房间不存在',
@@ -33,6 +34,12 @@
   let dialogOk = null;
   let dialogCancel = null;
   let toastTimer = 0;
+  let playerCount = 0;
+  let oppId = null;
+  // 计时器：clockSeq 在每次落子、悔棋、重置时递增，deadline 随之重新计算
+  let clockSeq = 0;
+  let clockTag = -1;
+  let deadline = 0;
 
   const other = (p) => (p === 1 ? 2 : 1);
   const sideName = (p) => (p === 1 ? '黑方' : '白方');
@@ -45,6 +52,7 @@
     winLine = null;
     moves = [];
     pending = null;
+    clockSeq++;
   }
 
   // Returns the run of 5+ stones through (x, y) for player p, sorted along the line, or null.
@@ -77,6 +85,7 @@
       winner = -1;
     }
     turn = other(p);
+    clockSeq++;
     return true;
   }
 
@@ -88,6 +97,7 @@
     turn = m[2];
     winner = 0;
     winLine = null;
+    clockSeq++;
   }
 
   function lastMove() {
@@ -122,9 +132,62 @@
     $('dialog').hidden = false;
   }
 
+  // 座位在对局中保持不变：已入座的玩家即使房间成员顺序变化也不会换边。
   function applySeat(room) {
+    if (mySide !== null && room.members.some((p) => p.id === myId)) return;
     const idx = room.members.findIndex((p) => p.id === myId);
     mySide = idx === 0 ? 1 : idx === 1 ? 2 : null;
+  }
+
+  // 只要对局进行中（有落子且未结束），对手离开即判己方获胜。
+  function trackOpponent(room) {
+    playerCount = room.members.length;
+    if (!mySide) return;
+    const others = room.members.filter((p) => p.id !== myId);
+    if (oppId && !others.some((p) => p.id === oppId)) {
+      oppId = null;
+      if (!winner && moves.length > 0) {
+        winner = mySide;
+        winLine = null;
+        pending = null;
+        clockSeq++;
+        toast('对方已断线，你获胜');
+      }
+      return;
+    }
+    if (!oppId && others.length) oppId = others[0].id;
+  }
+
+  // 每步计时：对局进行中且双方都在房间时，为当前行动方开始 30 秒倒计时。
+  function touchClock() {
+    if (winner || playerCount < 2) {
+      deadline = 0;
+      clockTag = -1;
+      return;
+    }
+    if (clockTag !== clockSeq) {
+      clockTag = clockSeq;
+      deadline = Date.now() + TURN_MS;
+    }
+  }
+
+  function applyTimeout(p, n) {
+    if (winner || p !== turn || n !== moves.length) return;
+    winner = other(p);
+    winLine = null;
+    pending = null;
+    clockSeq++;
+    toast(sideName(p) + '超时，判负');
+    render();
+  }
+
+  // 任一客户端检测到超时即广播；各端按同一步数校验后判负，避免断线方卡住对局。
+  function checkClock() {
+    if (!inRoom || winner || !deadline || Date.now() < deadline) return;
+    const p = turn;
+    const n = moves.length;
+    send('timeout', { p: p, n: n });
+    applyTimeout(p, n);
   }
 
   // 棋盘：暖木纹底色 + 暗角，突出中心区域；网格线细而清晰。
@@ -221,6 +284,10 @@
     if (winner === -1) turnText = '对局结束：和棋';
     else if (winner) turnText = '对局结束：' + sideName(winner) + '获胜';
     else turnText = sideName(turn) + '落子' + (mySide ? (mySide === turn ? '（轮到你）' : '（等待对方）') : '');
+    if (!winner && deadline) {
+      const secs = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      turnText += '，剩余 ' + secs + ' 秒';
+    }
     $('turn').textContent = turnText;
     $('wait').textContent = pending === 'draw' ? '已发出求和，等待对方回应' : pending === 'undo' ? '已请求悔棋，等待对方同意' : '';
     const playing = mySide !== null && !winner;
@@ -232,6 +299,7 @@
   }
 
   function render() {
+    touchClock();
     drawBoard();
     moves.forEach(([x, y, p]) => drawStone(x, y, p));
     const last = lastMove();
@@ -287,6 +355,7 @@
     ask('认输', '确定认输吗？认输后对方获胜。', '确定认输', '继续对局', () => {
       winner = other(mySide);
       pending = null;
+      clockSeq++;
       send('resign', { p: mySide });
       render();
     });
@@ -327,12 +396,14 @@
     roomName = m.room.name;
     inRoom = true;
     applySeat(m.room);
+    trackOpponent(m.room);
     $('status').textContent = '已加入房间';
     render();
   });
   bus.on('room_updated', (m) => {
     roomName = m.room.name;
     applySeat(m.room);
+    trackOpponent(m.room);
     render();
   });
   bus.on('player_left', () => {
@@ -341,6 +412,8 @@
   bus.on('room_left', () => {
     inRoom = false;
     mySide = null;
+    oppId = null;
+    playerCount = 0;
     roomName = '';
     closeDialog();
     reset();
@@ -356,6 +429,10 @@
       case 'resign':
         if (!winner) winner = other(d.p);
         pending = null;
+        clockSeq++;
+        break;
+      case 'timeout':
+        applyTimeout(d.p, d.n);
         break;
       case 'draw_offer':
         if (winner) break;
@@ -398,6 +475,8 @@
         toast('对方拒绝悔棋');
         break;
       case 'new_game':
+        // 只有本地对局已结束时才接受对方的新开局请求，避免对局进行中被误重置。
+        if (!winner) break;
         closeDialog();
         reset();
         break;
@@ -409,5 +488,6 @@
 
   reset();
   render();
+  setInterval(() => { checkClock(); render(); }, 500);
   bus.connect().catch(() => { $('status').textContent = '离线'; });
 })();
