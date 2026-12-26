@@ -13,6 +13,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 1
 header h1{font-size:16px;margin:0;font-weight:600;color:var(--gold)}
 .stats{display:flex;gap:12px;font-size:13px;color:var(--muted)}
 .stats b{color:var(--text);font-weight:600}
+.badge{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
 .spacer{flex:1}
 .btn{background:transparent;border:1px solid var(--line);color:var(--text);padding:6px 10px;border-radius:6px;cursor:pointer;font-size:13px}
 .btn:hover{border-color:var(--green)}
@@ -41,6 +42,7 @@ a.btn{text-decoration:none}
 <body>
 <header>
   <h1>诗词拼句竞速</h1>
+  <span id="conn" class="badge">连接中</span>
   <div class="stats">
     <span>用时 <b id="stat-time">00:00</b></span>
     <span>步数 <b id="stat-moves">0</b></span>
