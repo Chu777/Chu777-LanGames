@@ -1,2 +1,2 @@
-/* 掼蛋：使用共享牌桌引擎 (../cardtable.js)。 */
-(function () { 'use strict'; CardTable.boot('guandan'); })();
+/* 掼蛋：入口，启动 guandan_engine.js 中的 GuandanEngine。 */
+(function () { 'use strict'; GuandanEngine.boot(); })();
