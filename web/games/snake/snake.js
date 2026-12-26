@@ -1,4 +1,4 @@
-/* 贪吃蛇：单人循环，状态：待开始、进行中、结束。最高分保存在本地浏览器中。 */
+/* 贪吃蛇：单人循环与多人大逃杀。最高分保存在本地浏览器中。多人模式：蛇头撞到任何蛇身（包括自己）即死亡，死亡后蛇身转化为食物；最后存活的一条蛇获胜。碰撞判定由房主（房间首位成员）作为权威：房主根据各端上报的蛇身统一判定死亡并广播食物位置，其余玩家以房主结果为准。 */
 (function () {
   'use strict';
   const G = 22, CANVAS = 560, S = CANVAS / G;
@@ -10,26 +10,45 @@
   const bus = GameBus.fromLocation('snake');
   const FONT = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
   const state = { phase: 'idle', snake: [], dir: [1, 0], pending: [], food: null, score: 0, high: 0 };
+  // 多人：corpses 为房主广播的额外食物（死亡蛇身转化而来）
+  let corpseFood = [];
   let timer = null;
 
   // 多人对战：每位玩家广播自己的蛇与食物，对手蛇以暗色绘制在同一棋盘上。
-  // 对手只用于展示，不参与本地碰撞判定；自己撞到任何蛇身或墙即结束。
-  const rivals = new Map(); // 玩家 id -> { name, snake, over }
+  const rivals = new Map(); // 玩家 id -> { name, snake, over, dead }
   let inRoom = false;
   let myId = null;
+  let hostId = null;
+  let memberCount = 0;
   let lastSent = 0;
+  let eliminated = false;
+  let matchOver = false;
+  let matchResult = '';
 
   try { state.high = Number(localStorage.getItem(HIGH_KEY)) || 0; } catch (e) { state.high = 0; }
 
+  const isHost = () => inRoom && hostId === myId;
+  const multi = () => inRoom && memberCount > 1;
+
+  function occupied(p) {
+    if (state.snake.some(([x, y]) => x === p[0] && y === p[1])) return true;
+    if (corpseFood.some(([x, y]) => x === p[0] && y === p[1])) return true;
+    return [...rivals.values()].some((r) => !r.dead && r.snake && r.snake.some(([x, y]) => x === p[0] && y === p[1]));
+  }
+
   function spawnFood() {
+    let p;
     do {
-      state.food = [Math.floor(Math.random() * G), Math.floor(Math.random() * G)];
-    } while (state.snake.some(([x, y]) => x === state.food[0] && y === state.food[1]));
+      p = [Math.floor(Math.random() * G), Math.floor(Math.random() * G)];
+    } while (occupied(p));
+    state.food = p;
   }
 
   function start() {
     state.snake = [[11, 11], [10, 11], [9, 11]];
     state.dir = [1, 0]; state.pending = []; state.score = 0; state.phase = 'running';
+    eliminated = false; matchOver = false; matchResult = '';
+    corpseFood = [];
     spawnFood();
     clearInterval(timer);
     timer = setInterval(tick, 120);
@@ -42,7 +61,10 @@
     const now = Date.now();
     if (!force && now - lastSent < 100) return;
     lastSent = now;
-    bus.send({ kind: 'snake', snake: state.snake, food: state.food, score: state.score, over: state.phase === 'over' });
+    bus.send({
+      kind: 'snake', snake: state.snake, food: state.food, score: state.score,
+      over: state.phase === 'over', dead: eliminated,
+    });
   }
 
   function recordHigh() {
@@ -52,24 +74,52 @@
     }
   }
 
+  // 本地死亡：蛇身转化为食物（广播给房间，由房主统一登记）。
+  function die() {
+    eliminated = true;
+    state.phase = 'over';
+    clearInterval(timer);
+    recordHigh();
+    const pellets = state.snake.filter((_, i) => i % 2 === 0);
+    if (multi()) bus.send({ kind: 'corpse', cells: state.snake.map((c) => c.slice()) });
+    corpseFood = corpseFood.concat(pellets);
+    updateText();
+    broadcastSnake(true);
+    checkMatchEnd();
+  }
+
+  // 房主权威判定：仅在房主端判断“存活玩家只剩一人”，并广播结果。
+  function checkMatchEnd() {
+    if (!multi() || matchOver) return;
+    const alive = [];
+    if (state.phase !== 'over' || !eliminated) alive.push(myId);
+    rivals.forEach((r, id) => { if (!r.dead && !r.over) alive.push(id); });
+    if (alive.length === 1 && rivals.size > 0 && isHost()) {
+      const winner = alive[0];
+      bus.send({ kind: 'match_over', winner: winner });
+      matchOver = true;
+      matchResult = winner === myId ? '你是最后存活的蛇，获胜！' : (rivals.get(winner) ? rivals.get(winner).name + ' 获胜' : '对局结束');
+    }
+  }
+
   function tick() {
     if (state.phase !== 'running') return;
     if (state.pending.length) state.dir = state.pending.shift();
     const head = [state.snake[0][0] + state.dir[0], state.snake[0][1] + state.dir[1]];
     const hitWall = head[0] < 0 || head[1] < 0 || head[0] >= G || head[1] >= G;
-    const hitSelf = state.snake.some(([x, y]) => x === head[0] && y === head[1]);
-    const hitRival = inRoom && [...rivals.values()].some((r) => !r.over && r.snake.some(([x, y]) => x === head[0] && y === head[1]));
+    // 撞到自己的身体或任何其他存活蛇的身体均死亡；身体头部的最后一格在本步会移开，因此排除。
+    const hitSelf = state.snake.slice(0, -1).some(([x, y]) => x === head[0] && y === head[1]);
+    const hitRival = inRoom && [...rivals.values()].some((r) => !r.dead && !r.over && r.snake.some(([x, y]) => x === head[0] && y === head[1]));
     if (hitWall || hitSelf || hitRival) {
-      state.phase = 'over';
-      clearInterval(timer);
-      recordHigh();
-      updateText();
-      broadcastSnake(true);
+      die();
       return;
     }
     state.snake.unshift(head);
     if (head[0] === state.food[0] && head[1] === state.food[1]) { state.score += 10; recordHigh(); spawnFood(); }
     else state.snake.pop();
+    // 吃到死亡蛇留下的食物：得分并移除该食物
+    const ci = corpseFood.findIndex(([x, y]) => x === head[0] && y === head[1]);
+    if (ci >= 0) { corpseFood.splice(ci, 1); state.score += 10; recordHigh(); }
     updateText();
     broadcastSnake(false);
   }
@@ -78,7 +128,10 @@
     document.getElementById('score').textContent = String(state.score);
     document.getElementById('length').textContent = String(state.snake.length);
     document.getElementById('high').textContent = String(state.high);
-    const tip = state.phase === 'over' ? '游戏结束，按空格键重新开始' : state.phase === 'idle' ? '按空格键开始' : '';
+    let tip = '';
+    if (matchOver) tip = matchResult + '，按空格键重新开始';
+    else if (state.phase === 'over') tip = eliminated && multi() ? '你已被淘汰，等待对局结束' : '游戏结束，按空格键重新开始';
+    else if (state.phase === 'idle') tip = '按空格键开始';
     document.getElementById('tip').textContent = tip;
   }
 
@@ -106,35 +159,40 @@
     }
   }
 
-  // 食物脉冲发光
-  function drawFood(ts) {
-    if (!state.food) return;
-    const [cx, cy] = center(state.food);
+  // 食物脉冲发光；死亡蛇身转化的食物用紫灰色区分
+  function drawFoodAt(p, ts, color) {
+    const [cx, cy] = center(p);
     const pulse = 1 + 0.12 * Math.sin(ts / 1000 * 4);
     const r = S * 0.3 * pulse;
     const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, S * 0.9);
-    glow.addColorStop(0, 'rgba(251,191,36,0.45)');
-    glow.addColorStop(1, 'rgba(251,191,36,0)');
+    glow.addColorStop(0, color.glow);
+    glow.addColorStop(1, color.clear);
     ctx.fillStyle = glow;
     ctx.beginPath(); ctx.arc(cx, cy, S * 0.9, 0, Math.PI * 2); ctx.fill();
     ctx.save();
-    ctx.shadowColor = 'rgba(251,191,36,0.9)';
+    ctx.shadowColor = color.shadow;
     ctx.shadowBlur = 14;
     const g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
-    g.addColorStop(0, '#fef3c7');
-    g.addColorStop(0.5, '#fbbf24');
-    g.addColorStop(1, '#d97706');
+    g.addColorStop(0, color.light);
+    g.addColorStop(0.5, color.mid);
+    g.addColorStop(1, color.dark);
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   }
+  const FOOD_COLOR = { glow: 'rgba(251,191,36,0.45)', clear: 'rgba(251,191,36,0)', shadow: 'rgba(251,191,36,0.9)', light: '#fef3c7', mid: '#fbbf24', dark: '#d97706' };
+  const CORPSE_COLOR = { glow: 'rgba(167,139,250,0.4)', clear: 'rgba(167,139,250,0)', shadow: 'rgba(167,139,250,0.9)', light: '#ede9fe', mid: '#a78bfa', dark: '#6d28d9' };
+  function drawFood(ts) {
+    if (state.food) drawFoodAt(state.food, ts, FOOD_COLOR);
+    corpseFood.forEach((p) => drawFoodAt(p, ts, CORPSE_COLOR));
+  }
 
-  // 对手蛇：暗色、无头部眼睛，便于与自己区分
+  // 对手蛇：暗色、无头部眼睛，便于与自己区分；已死亡的对手淡出
   function drawRivals() {
     rivals.forEach((r) => {
       if (!r.snake || !r.snake.length) return;
       ctx.save();
-      ctx.globalAlpha = r.over ? 0.25 : 0.5;
+      ctx.globalAlpha = r.dead || r.over ? 0.2 : 0.5;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = '#a1a1aa';
@@ -216,7 +274,8 @@
     drawSnake();
     drawHead();
     if (state.phase === 'idle') drawOverlay('贪吃蛇', '按空格键开始');
-    else if (state.phase === 'over') drawOverlay('游戏结束', '按空格键重新开始');
+    else if (state.phase === 'over' && !matchOver) drawOverlay('游戏结束', eliminated && multi() ? '你已被淘汰' : '按空格键重新开始');
+    else if (matchOver) drawOverlay('对局结束', matchResult);
     requestAnimationFrame(frame);
   }
 
@@ -236,18 +295,45 @@
     document.getElementById('dot').classList.add('on');
     inRoom = true;
     myId = m.you;
+    hostId = m.room.host;
+    memberCount = m.room.members.length;
     const present = new Set((m.room.members || []).map((x) => x.id));
     [...rivals.keys()].forEach((id) => { if (!present.has(id)) rivals.delete(id); });
   });
   bus.on('room_updated', (m) => {
+    hostId = m.room.host;
+    memberCount = m.room.members.length;
     const present = new Set((m.room.members || []).map((x) => x.id));
     [...rivals.keys()].forEach((id) => { if (!present.has(id)) rivals.delete(id); });
+    checkMatchEnd();
   });
-  bus.on('player_left', (m) => { rivals.delete(m.id); });
+  bus.on('player_left', (m) => { rivals.delete(m.id); checkMatchEnd(); });
   bus.on('relay', (m) => {
     const d = m.data || {};
-    if (d.kind !== 'snake' || !m.from || m.from.id === myId) return;
-    rivals.set(m.from.id, { name: m.from.name, snake: d.snake || [], over: !!d.over });
+    if (!m.from || m.from.id === myId) return;
+    const id = m.from.id;
+    if (d.kind === 'snake') {
+      const prev = rivals.get(id) || {};
+      rivals.set(id, { name: m.from.name, snake: d.snake || [], over: !!d.over, dead: prev.dead || !!d.dead });
+      if (d.dead) rivals.get(id).dead = true;
+      return;
+    }
+    if (d.kind === 'corpse') {
+      // 对手死亡：其蛇身转化为食物，所有人一致登记。
+      const cells = Array.isArray(d.cells) ? d.cells : [];
+      cells.forEach((c, i) => { if (i % 2 === 0) corpseFood.push(c); });
+      const prev = rivals.get(id) || { name: m.from.name, snake: [] };
+      rivals.set(id, Object.assign(prev, { dead: true, snake: [] }));
+      checkMatchEnd();
+      return;
+    }
+    if (d.kind === 'match_over') {
+      matchOver = true;
+      matchResult = d.winner === myId ? '你是最后存活的蛇，获胜！' : '对局已结束';
+      clearInterval(timer);
+      if (state.phase === 'running') state.phase = 'over';
+      updateText();
+    }
   });
   bus.on('open', () => { document.getElementById('status').textContent = '已连接'; });
   bus.on('close', () => { document.getElementById('status').textContent = '重连中'; });
