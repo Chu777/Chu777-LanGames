@@ -150,9 +150,26 @@
     return moves;
   }
 
-  // Returns null if illegal, else {board, captured, check, mate, winner}.
+  // Position identity for repetition detection: piece placement + side to move.
+  function positionKey(board, turn) {
+    let key = turn;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const p = board[y][x];
+      key += p ? p.s + p.t : '..';
+    }
+    return key;
+  }
+
+  // Returns null if illegal, else {board, captured, check, mate, winner, draw, history, checkLog}.
+  // state may carry history (positionKeys, starting with the initial position) and
+  // checkLog ({side, check} per move played); both are extended, never mutated, so
+  // callers can snapshot/restore them for undo. When absent they start from `state`.
+  // Repetition: the same position (placement + side to move) occurring for the 3rd
+  // time ends the game — a draw, unless one side gave check on every one of its
+  // moves in the repeated cycle while the other never did (长将 perpetual check),
+  // in which case the checking side loses.
   function makeMove(state, from, to, side) {
-    if (state.turn !== side || state.winner) return null;
+    if (state.turn !== side || state.winner || state.draw) return null;
     const p = state.board[from[1]][from[0]];
     if (!p || p.s !== side) return null;
     if (!legalMoves(state.board, from[0], from[1]).some(([x, y]) => x === to[0] && y === to[1])) return null;
@@ -163,13 +180,40 @@
     const moves = allLegal(board, next);
     const mate = check && moves.length === 0;
     const stalemate = !check && moves.length === 0;
+    let winner = mate ? side : (stalemate ? side : null);
+    let reason = mate ? 'checkmate' : (stalemate ? 'stalemate (counts as loss in xiangqi)' : null);
+    let draw = false;
+
+    const history = state.history || [positionKey(state.board, state.turn)];
+    const checkLog = (state.checkLog || []).concat([{ side, check }]);
+    const key = positionKey(board, next);
+    const occurrences = history.filter((k) => k === key).length + 1;
+    if (!winner && occurrences >= 3) {
+      // Moves of the repeated cycle: from the first occurrence of this position on.
+      const cycle = checkLog.slice(history.indexOf(key));
+      const perpetual = ['r', 'b'].filter((s) => {
+        const mine = cycle.filter((m) => m.side === s);
+        const theirs = cycle.filter((m) => m.side !== s);
+        return mine.length > 0 && mine.every((m) => m.check) && theirs.every((m) => !m.check);
+      });
+      if (perpetual.length === 1) {
+        winner = perpetual[0] === 'r' ? 'b' : 'r';
+        reason = 'perpetual check';
+      } else {
+        draw = true;
+        reason = 'repetition';
+      }
+    }
     return {
-      board, captured, check, mate,
+      board, captured, check, mate, draw,
       turn: next,
-      winner: mate ? side : (stalemate ? side : null),
-      reason: mate ? 'checkmate' : (stalemate ? 'stalemate (counts as loss in xiangqi)' : null),
+      winner,
+      reason,
+      history: history.concat([key]),
+      checkLog,
+      repetition: occurrences,
     };
   }
 
-  global.Xiangqi = { W, H, initial, legalMoves, makeMove, inCheck, allLegal, pseudo, kingsFace };
+  global.Xiangqi = { W, H, initial, legalMoves, makeMove, inCheck, allLegal, pseudo, kingsFace, positionKey };
 })(window);

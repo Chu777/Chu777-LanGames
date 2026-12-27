@@ -14,6 +14,8 @@
   const REASON = {
     checkmate: '将死',
     'stalemate (counts as loss in xiangqi)': '困毙，依象棋规则判负',
+    repetition: '同一局面重复三次，判和',
+    'perpetual check': '长将判负',
     '认输': '认输',
     '超时': '超时判负',
     '对方断线': '对方断线',
@@ -26,8 +28,18 @@
   const TURN_MS = 60000;
 
   const bus = GameBus.fromLocation('chess');
-  const fresh = () => ({ board: Xiangqi.initial(), turn: 'r', check: false, winner: null, reason: null });
-  const snap = (s) => ({ board: s.board, turn: s.turn, check: s.check, winner: s.winner, reason: s.reason });
+  const fresh = () => {
+    const board = Xiangqi.initial();
+    // history/checkLog 供引擎判定重复局面与长将；snap 必须一并保存，悔棋才能正确回退计数。
+    return {
+      board, turn: 'r', check: false, winner: null, draw: false, reason: null,
+      history: [Xiangqi.positionKey(board, 'r')], checkLog: [], repetition: 1,
+    };
+  };
+  const snap = (s) => ({
+    board: s.board, turn: s.turn, check: s.check, winner: s.winner, draw: s.draw, reason: s.reason,
+    history: s.history, checkLog: s.checkLog, repetition: s.repetition,
+  });
   const opp = (s) => (s === 'r' ? 'b' : 'r');
 
   let state = fresh();
@@ -47,7 +59,7 @@
   let clockStart = 0;
   let firedKey = '';
 
-  const over = () => !!state.winner;
+  const over = () => !!state.winner || !!state.draw;
   // 视角：黑方执子时整盘旋转 180 度，黑方在下、红方在上。
   // 棋盘逻辑坐标 (x,y) 始终不变，只在绘制与点击换算时映射。
   const flipped = () => mySide === 'b';
@@ -242,8 +254,11 @@
     let text;
     if (state.winner) {
       text = SIDE[state.winner] + '获胜（' + (REASON[state.reason] || state.reason || '对局结束') + '）';
+    } else if (state.draw) {
+      text = '和棋（' + (REASON[state.reason] || state.reason || '对局结束') + '）';
     } else {
       text = '轮到' + SIDE[state.turn] + '走子' + (state.check ? '（将军）' : '');
+      if (state.repetition === 2) text += '（局面已重复两次，再重复将判和，长将一方判负）';
       const secs = remainingSecs();
       if (secs !== null) text += '，剩余 ' + secs + ' 秒';
     }

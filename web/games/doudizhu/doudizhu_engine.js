@@ -12,6 +12,7 @@
   const TYPE_NAME = {
     single: '单张', pair: '对子', triple: '三张', triple1: '三带一', triple2: '三带对',
     straight: '顺子', pairs: '连对', plane: '飞机', plane1: '飞机带单', plane2: '飞机带对',
+    four2: '四带二', four2pair: '四带二对',
     bomb: '炸弹', rocket: '王炸',
   };
 
@@ -68,6 +69,15 @@
         return mk(type, win[L - 1], L);
       }
     }
+
+    // 四带二：四带二单（6 张，四张 + 任意两张）、四带二对（8 张，四张 + 两对）。
+    // 与飞机不冲突（四带二只有一个 >=3 张的点数，凑不出两组连续三张）。
+    // 四带二不是炸弹，比较走 beats 的同型比 key，炸弹/王炸仍可压它。
+    const quad = vals.find((v) => cnt.get(v) === 4);
+    if (quad !== undefined && vals.filter((v) => cnt.get(v) === 4).length === 1) {
+      if (n === 6) return mk('four2', quad, 1);
+      if (n === 8 && vals.every((v) => v === quad || cnt.get(v) === 2)) return mk('four2pair', quad, 1);
+    }
     return null;
   }
 
@@ -86,7 +96,25 @@
     return c.type === p.type && c.n === p.n && c.key > p.key;
   }
 
-  // 提示候选：单张、对子、三张、炸弹、顺子、连对、飞机、三带一/三带对
+  // 从 arr 中取 k 个的全部组合（保持原顺序，靠前组合即较小翅膀）
+  function choose(arr, k) {
+    if (k === 0) return [[]];
+    if (arr.length < k) return [];
+    const out = [];
+    const cur = [];
+    (function rec(i) {
+      if (cur.length === k) { out.push(cur.slice()); return; }
+      for (let j = i; j <= arr.length - (k - cur.length); j++) {
+        cur.push(arr[j]);
+        rec(j + 1);
+        cur.pop();
+      }
+    })(0);
+    return out;
+  }
+
+  // 提示候选：单张、对子、三张、炸弹、顺子、连对、飞机（含带单/带对翅膀）、
+  // 三带一/三带对、四带二单/四带二对、王炸
   function candidates(hand) {
     const by = new Map();
     hand.forEach((c) => { const v = valOf(c); if (!by.has(v)) by.set(v, []); by.get(v).push(c); });
@@ -102,6 +130,25 @@
         if (run.every((v) => by.has(v) && by.get(v).length >= 3)) out.push([].concat(...run.map((v) => by.get(v).slice(0, 3))));
       }
     }
+    // 飞机（2 组起）及带翅膀：翅膀从扣掉每组三张后的余牌里取，单张取 L 张、对子取 L 对
+    for (let s = 0; s < 12; s++) {
+      for (let len = 2; s + len <= 12; len++) {
+        const run = [];
+        for (let i = 0; i < len; i++) run.push(s + i);
+        if (!run.every((v) => by.has(v) && by.get(v).length >= 3)) continue;
+        const body = [].concat(...run.map((v) => by.get(v).slice(0, 3)));
+        out.push(body);
+        const used = new Set(body.map(keyOf));
+        const rest = hand.filter((c) => !used.has(keyOf(c))).sort((a, b) => valOf(a) - valOf(b));
+        choose(rest, len).forEach((wing) => out.push(body.concat(wing)));
+        const restBy = new Map();
+        rest.forEach((c) => { const v = valOf(c); if (!restBy.has(v)) restBy.set(v, []); restBy.get(v).push(c); });
+        const pairVals = [...restBy.keys()].filter((v) => restBy.get(v).length >= 2).sort((a, b) => a - b);
+        choose(pairVals, len).forEach((pv) => {
+          out.push(body.concat([].concat(...pv.map((v) => restBy.get(v).slice(0, 2)))));
+        });
+      }
+    }
     vs.forEach((v) => {
       const arr = by.get(v);
       if (arr.length < 3) return;
@@ -112,8 +159,26 @@
         if (wa.length >= 2) out.push(arr.slice(0, 3).concat(wa.slice(0, 2)));
       });
     });
+    // 四带二：四张 + 任意两张 / 两对
+    vs.forEach((v) => {
+      const arr = by.get(v);
+      if (arr.length !== 4) return;
+      const rest = hand.filter((c) => valOf(c) !== v).sort((a, b) => valOf(a) - valOf(b));
+      choose(rest, 2).forEach((wing) => out.push(arr.concat(wing)));
+      const pairVals = vs.filter((w) => w !== v && by.get(w).length >= 2);
+      choose(pairVals, 2).forEach((pv) => {
+        out.push(arr.concat([].concat(...pv.map((w) => by.get(w).slice(0, 2)))));
+      });
+    });
     if (by.has(13) && by.has(14)) out.push([by.get(13)[0], by.get(14)[0]]);
-    return out;
+    // 去重（同一组牌可能由多条生成路径产生）
+    const seen = new Set();
+    return out.filter((cand) => {
+      const k = cand.map(keyOf).sort().join(',');
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
   }
 
   function h(tag, cls, text) {
@@ -416,9 +481,13 @@
       if (S.phase !== 'playing' || S.order[S.turn] !== me()) return notice('还没有轮到你');
       const prev = S.last ? S.last.combo : null;
       const cands = candidates(S.hand);
-      for (let i = 0; i < cands.length; i++) {
-        const combo = classify(cands[i]);
-        if (combo && beats(combo, prev)) {
+      // 先找普通牌型（含飞机带翅膀、四带二），实在没有才提示炸弹/王炸，避免浪费炸弹
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < cands.length; i++) {
+          const combo = classify(cands[i]);
+          if (!combo || !beats(combo, prev)) continue;
+          const isBomb = combo.type === 'bomb' || combo.type === 'rocket';
+          if ((pass === 0) === isBomb) continue;
           S.selected = new Set(cands[i].map(keyOf));
           return notice('提示：已选中可出的' + TYPE_NAME[combo.type] + '（' + cands[i].length + ' 张）');
         }

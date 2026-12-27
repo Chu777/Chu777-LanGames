@@ -28,9 +28,11 @@
   let board, turn, winner, winLine, moves;
   let mySide = null;
   let myId = null;
+  let seatById = {}; // 玩家 ID -> 座位（1 黑 / 2 白），校验中继消息发送者身份用
   let inRoom = false;
   let roomName = '';
   let pending = null; // 'draw' | 'undo' | null: my outstanding request
+  let offer = null; // {kind, from}: outstanding draw/undo request from either seat
   let dialogOk = null;
   let dialogCancel = null;
   let toastTimer = 0;
@@ -43,6 +45,42 @@
 
   const other = (p) => (p === 1 ? 2 : 1);
   const sideName = (p) => (p === 1 ? '黑方' : '白方');
+
+  // 中继消息的座位校验：发送者座位由服务器盖章的 m.from.id 查座位表得出，
+  // 不信任消息自带的 p。ctx: {senderSide, turn, winner, movesLength,
+  // lastSide, offer, timeoutDue}，offer 为未决请求 {kind:'draw'|'undo', from:座位}。规则：
+  // - 落子/认输/求和/悔棋请求只能替自己发（p 必须等于发送者座位），旁观者一律拒绝；
+  // - 同意/拒绝只能由被请求方（请求发出者的对方）发出，且必须确有对应的未决请求
+  //   （旁观者同样记录未决请求，故能同步结果又不会被伪造的同意骗到）；
+  // - 超时只能判当前行棋方、步数一致、且本地计时确已到期（防提前伪造超时）。
+  function relayAllowed(kind, d, ctx) {
+    if (!ctx.senderSide || !d) return false;
+    const offer = ctx.offer || null;
+    switch (kind) {
+      case 'move':
+        return d.p === ctx.senderSide && !ctx.winner && ctx.turn === ctx.senderSide;
+      case 'resign':
+        return d.p === ctx.senderSide && !ctx.winner;
+      case 'timeout':
+        return !ctx.winner && d.p === ctx.turn && d.n === ctx.movesLength && !!ctx.timeoutDue;
+      case 'draw_offer':
+        return d.p === ctx.senderSide && !ctx.winner && !offer;
+      case 'draw_accept':
+      case 'draw_decline':
+        return !ctx.winner && !!offer && offer.kind === 'draw' && ctx.senderSide === other(offer.from);
+      case 'undo_request':
+        return d.p === ctx.senderSide && !ctx.winner && !offer && ctx.lastSide === ctx.senderSide;
+      case 'undo_ok':
+      case 'undo_decline':
+        return !ctx.winner && !!offer && offer.kind === 'undo' &&
+          ctx.senderSide === other(offer.from) && ctx.lastSide === offer.from;
+      case 'new_game':
+        return !!ctx.winner;
+      default:
+        return false;
+    }
+  }
+  (typeof window !== 'undefined' ? window : globalThis).GomokuRules = { relayAllowed: relayAllowed };
   const xy = (x, y) => [PAD + x * CELL, PAD + y * CELL];
 
   function reset() {
@@ -52,6 +90,7 @@
     winLine = null;
     moves = [];
     pending = null;
+    offer = null;
     clockSeq++;
   }
 
@@ -133,10 +172,23 @@
   }
 
   // 座位在对局中保持不变：已入座的玩家即使房间成员顺序变化也不会换边。
+  // seatById 记录前两名成员的座位（离房者移除、新入座者补空位），
+  // 供中继校验把发送者 ID 映射回座位；旁观者不在表中。
   function applySeat(room) {
-    if (mySide !== null && room.members.some((p) => p.id === myId)) return;
-    const idx = room.members.findIndex((p) => p.id === myId);
-    mySide = idx === 0 ? 1 : idx === 1 ? 2 : null;
+    const ids = room.members.map((p) => p.id);
+    Object.keys(seatById).forEach((id) => { if (ids.indexOf(id) < 0) delete seatById[id]; });
+    room.members.slice(0, 2).forEach((p) => {
+      if (seatById[p.id]) return;
+      const taken = Object.keys(seatById).map((id) => seatById[id]);
+      seatById[p.id] = taken.indexOf(1) < 0 ? 1 : 2;
+    });
+    mySide = seatById[myId] || null;
+  }
+
+  // 新对局黑白互换：座位表与本地座位同步翻转（旁观者只翻座位表）。
+  function swapSeats() {
+    Object.keys(seatById).forEach((id) => { seatById[id] = other(seatById[id]); });
+    if (mySide) mySide = other(mySide);
   }
 
   // 只要对局进行中（有落子且未结束），对手离开即判己方获胜。
@@ -345,6 +397,9 @@
     const y = Math.round(((ev.clientY - rect.top) * (SIZE / rect.height) - PAD) / CELL);
     if (x < 0 || y < 0 || x >= N || y >= N) return;
     if (place(x, y, mySide)) {
+      if (offer && offer.from !== mySide) send(offer.kind === 'draw' ? 'draw_decline' : 'undo_decline');
+      offer = null;
+      pending = null;
       send('move', { x: x, y: y, p: mySide });
       render();
     }
@@ -362,8 +417,9 @@
   });
 
   $('draw').addEventListener('click', () => {
-    if (!mySide || winner || pending) return;
+    if (!mySide || winner || pending || offer) return;
     pending = 'draw';
+    offer = { kind: 'draw', from: mySide };
     send('draw_offer', { p: mySide });
     toast('已向对方发出求和');
     render();
@@ -371,8 +427,9 @@
 
   $('undo').addEventListener('click', () => {
     const last = lastMove();
-    if (!mySide || winner || pending || !last || last[2] !== mySide) return;
+    if (!mySide || winner || pending || offer || !last || last[2] !== mySide) return;
     pending = 'undo';
+    offer = { kind: 'undo', from: mySide };
     send('undo_request', { p: mySide });
     toast('已请求悔棋');
     render();
@@ -382,7 +439,7 @@
   // 本地翻转座位后发送 new_game，对方收到后同步翻转，保证两端座位互补。
   $('new-game').addEventListener('click', () => {
     if (!mySide || !winner) return;
-    mySide = other(mySide);
+    swapSeats();
     reset();
     send('new_game');
     render();
@@ -414,6 +471,7 @@
   bus.on('room_left', () => {
     inRoom = false;
     mySide = null;
+    seatById = {};
     oppId = null;
     playerCount = 0;
     roomName = '';
@@ -424,63 +482,93 @@
   bus.on('error', (m) => { toast(ERRORS[m.message] || '操作失败，请稍后重试'); });
   bus.on('relay', (m) => {
     const d = m.data || {};
+    // 先按服务器盖章的发送者 ID 查座位并校验，伪造他人座位的消息直接丢弃。
+    const senderSide = seatById[m.from && m.from.id] || null;
+    const last = lastMove();
+    if (!relayAllowed(d.kind, d, {
+      senderSide: senderSide,
+      mySide: mySide,
+      turn: turn,
+      winner: winner,
+      movesLength: moves.length,
+      lastSide: last ? last[2] : null,
+      offer: offer,
+      // 本地计时到期（容忍 2 秒两端时钟差）才接受对方的超时广播
+      timeoutDue: !!deadline && Date.now() >= deadline - 2000,
+    })) return;
     switch (d.kind) {
       case 'move':
+        offer = null;
+        pending = null;
+        closeDialog();
         place(d.x, d.y, d.p);
         break;
       case 'resign':
         if (!winner) winner = other(d.p);
         pending = null;
+        offer = null;
         clockSeq++;
         break;
       case 'timeout':
         applyTimeout(d.p, d.n);
         break;
       case 'draw_offer':
-        if (winner) break;
-        ask('求和', '对方提出求和，是否同意和棋？', '同意和棋', '拒绝', () => {
-          winner = -1;
-          send('draw_accept');
-          render();
-        }, () => {
-          send('draw_decline');
-          render();
-        });
+        offer = { kind: 'draw', from: senderSide };
+        if (mySide && senderSide === other(mySide)) {
+          ask('求和', '对方提出求和，是否同意和棋？', '同意和棋', '拒绝', () => {
+            winner = -1;
+            offer = null;
+            send('draw_accept');
+            render();
+          }, () => {
+            offer = null;
+            send('draw_decline');
+            render();
+          });
+        }
         break;
       case 'draw_accept':
-        if (pending === 'draw') winner = -1;
+        winner = -1;
         pending = null;
+        offer = null;
         toast('对方同意和棋');
         break;
       case 'draw_decline':
         pending = null;
+        offer = null;
         toast('对方拒绝求和');
         break;
       case 'undo_request':
-        if (winner || !lastMove()) break;
-        ask('悔棋', '对方请求悔棋，撤回其上一步落子，是否同意？', '同意悔棋', '拒绝', () => {
-          undoLast();
-          send('undo_ok');
-          render();
-        }, () => {
-          send('undo_decline');
-          render();
-        });
+        offer = { kind: 'undo', from: senderSide };
+        if (mySide && senderSide === other(mySide)) {
+          ask('悔棋', '对方请求悔棋，撤回其上一步落子，是否同意？', '同意悔棋', '拒绝', () => {
+            undoLast();
+            offer = null;
+            send('undo_ok');
+            render();
+          }, () => {
+            offer = null;
+            send('undo_decline');
+            render();
+          });
+        }
         break;
       case 'undo_ok':
-        if (pending === 'undo') pending = null;
+        pending = null;
+        offer = null;
         undoLast();
         toast('对方同意悔棋');
         break;
       case 'undo_decline':
         pending = null;
+        offer = null;
         toast('对方拒绝悔棋');
         break;
       case 'new_game':
         // 只有本地对局已结束时才接受对方的新开局请求，避免对局进行中被误重置。
         // 对方已在本地翻转过座位，这里同步翻转本端座位，保持两端互补。
         if (!winner) break;
-        if (mySide) mySide = other(mySide);
+        swapSeats();
         closeDialog();
         reset();
         break;
