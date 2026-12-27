@@ -6,6 +6,16 @@ listing at /api/rooms, plus the room dispatcher and relay. Pure standard library
 
 Port precedence: --port command-line argument, then LOBBY_PORT environment
 variable, then the default 8776.
+
+Hardening (LAN, zero-dependency, single file): room membership changes are
+atomic under a lock, WebSocket upgrades with an Origin header must be
+same-origin (no Origin is allowed for non-browser clients), each connection
+is rate limited, the server sends WebSocket pings and drops connections that
+stop answering, and a slow reader is kicked after a bounded send timeout
+instead of stalling broadcasts. The tunables below can be overridden with
+LOBBY_SEND_TIMEOUT, LOBBY_WS_PING_INTERVAL, LOBBY_WS_READ_TIMEOUT,
+LOBBY_RATE_LIMIT and LOBBY_RATE_BURST environment variables (seconds, or
+messages/second for the rate limit).
 '''
 import argparse
 import asyncio
@@ -28,6 +38,28 @@ WEB_ROOT = (Path(__file__).resolve().parent / 'web').resolve()
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 MAX_MESSAGE = 1 << 20
 CRLF = '\r\n'
+
+
+def _env_float(name, default, minimum):
+    try:
+        return max(minimum, float(os.environ.get(name, '')))
+    except ValueError:
+        return default
+
+
+# A single send may block at most this long before the connection is kicked,
+# so one slow reader cannot stall a broadcast to everyone else.
+SEND_TIMEOUT = _env_float('LOBBY_SEND_TIMEOUT', 5.0, 0.05)
+# Kick a connection whose unsent backlog grows past this many bytes.
+MAX_SEND_BUFFER = 1 << 20
+# Server pings every PING_INTERVAL; a connection with no frame at all for
+# READ_TIMEOUT (browsers answer pings automatically) is half-open: drop it.
+WS_PING_INTERVAL = _env_float('LOBBY_WS_PING_INTERVAL', 30.0, 0.05)
+WS_READ_TIMEOUT = _env_float('LOBBY_WS_READ_TIMEOUT', 75.0, 0.1)
+# Per-connection token bucket. Generous next to real gameplay (the fastest
+# game relays ~10 messages/second); it only stops flooding.
+RATE_LIMIT = _env_float('LOBBY_RATE_LIMIT', 60.0, 0.1)   # sustained msg/s
+RATE_BURST = _env_float('LOBBY_RATE_BURST', 120.0, 1.0)  # burst allowance
 
 GAMES = {
     'chess': '中国象棋',
@@ -56,6 +88,9 @@ GAME_MAX_PLAYERS = {
 
 CONNS = {}  # conn id -> Conn
 ROOMS = {}  # room id -> room dict
+# Serializes membership changes. Only ever held for synchronous check-and-
+# mutate steps, never across a send, so a slow client cannot hold it up.
+ROOM_LOCK = asyncio.Lock()
 
 
 class Conn:
@@ -66,10 +101,43 @@ class Conn:
         self.name = 'guest-' + self.id[:4]
         self.room = None
         self.closed = False
+        self.last_seen = time.monotonic()  # last frame received (heartbeat)
+        self._tokens = RATE_BURST
+        self._tokens_at = self.last_seen
+        self._rate_error_at = 0.0
 
-    async def send_frame(self, opcode, payload=b''):
+    def close(self):
+        '''Mark closed and close the transport; the session loop then runs
+        the usual room cleanup. Safe to call more than once.'''
         if self.closed:
             return
+        self.closed = True
+        CONNS.pop(self.id, None)
+        try:
+            self.writer.close()
+        except (ConnectionError, OSError):
+            pass
+
+    def allow_message(self, now=None):
+        '''Token-bucket rate limit: True if this frame may be processed.'''
+        now = time.monotonic() if now is None else now
+        self._tokens = min(RATE_BURST, self._tokens + (now - self._tokens_at) * RATE_LIMIT)
+        self._tokens_at = now
+        if self._tokens < 1.0:
+            return False
+        self._tokens -= 1.0
+        return True
+
+    async def send_frame(self, opcode, payload=b''):
+        '''Send one frame; return False (and kick the connection) if the
+        reader is too slow, so broadcasts never wait on it indefinitely.'''
+        if self.closed:
+            return False
+        transport = getattr(self.writer, 'transport', None)
+        buffered = transport.get_write_buffer_size() if transport is not None else 0
+        if buffered > MAX_SEND_BUFFER:
+            self.close()
+            return False
         n = len(payload)
         if n < 126:
             header = struct.pack('!BB', 0x80 | opcode, n)
@@ -79,12 +147,14 @@ class Conn:
             header = struct.pack('!BBQ', 0x80 | opcode, 127, n)
         try:
             self.writer.write(header + payload)
-            await self.writer.drain()
-        except (ConnectionError, OSError):
-            self.closed = True
+            await asyncio.wait_for(self.writer.drain(), SEND_TIMEOUT)
+        except (asyncio.TimeoutError, ConnectionError, OSError):
+            self.close()
+            return False
+        return True
 
     async def send_json(self, obj):
-        await self.send_frame(0x1, json.dumps(obj, separators=(',', ':')).encode('utf-8'))
+        return await self.send_frame(0x1, json.dumps(obj, separators=(',', ':')).encode('utf-8'))
 
 
 def unmask(data, mask):
@@ -132,32 +202,77 @@ def room_payload(room):
     return {**public_room(room), 'members': [{'id': c.id, 'name': c.name} for c in room['members']]}
 
 
+def origin_allowed(headers):
+    '''Same-origin check for the WebSocket upgrade.
+
+    Browsers always send Origin on a WebSocket handshake, so a cross-site
+    page cannot open a socket to this lobby (CSWSH). Non-browser clients
+    send no Origin and are allowed, keeping scripts and tests working.
+    '''
+    origin = headers.get('origin')
+    if origin is None:
+        return True
+    parts = urlsplit(origin.strip())
+    host = headers.get('host', '').strip().lower()
+    return (parts.scheme in ('http', 'https') and bool(host)
+            and parts.netloc.lower() == host)
+
+
+async def send_many(conns, obj):
+    '''Send to many connections concurrently. Each send is bounded by
+    SEND_TIMEOUT and kicks its own slow reader, so the slowest member
+    delays the group by at most SEND_TIMEOUT, never indefinitely.'''
+    targets = [c for c in conns if not c.closed]
+    if targets:
+        await asyncio.gather(*(c.send_json(obj) for c in targets),
+                               return_exceptions=True)
+
+
 async def send_all(obj):
-    await asyncio.gather(*(c.send_json(obj) for c in list(CONNS.values())))
+    await send_many(list(CONNS.values()), obj)
 
 
 async def broadcast_rooms():
-    await send_all({'type': 'rooms', 'rooms': [public_room(r) for r in ROOMS.values()]})
+    await send_all({'type': 'rooms', 'rooms': [public_room(r) for r in list(ROOMS.values())]})
 
 
 async def send_error(conn, text):
     await conn.send_json({'type': 'error', 'message': text})
 
 
-async def leave_current_room(conn):
+def _detach_from_room(conn):
+    '''Synchronously remove conn from its room. Caller must hold ROOM_LOCK.
+
+    Returns (room, remaining_members) if conn was a member, else (None, []).
+    An emptied room is deleted and host passes to the first remaining member.
+    Notifications are the caller's job, after releasing the lock.
+    '''
     room = ROOMS.get(conn.room) if conn.room else None
     conn.room = None
     if room is None or conn not in room['members']:
-        return
+        return None, []
     room['members'].remove(conn)
-    if not room['members']:
+    remaining = list(room['members'])
+    if not remaining:
         ROOMS.pop(room['id'], None)
-    else:
-        if room['host'] == conn.id:
-            room['host'] = room['members'][0].id
-        await asyncio.gather(*(m.send_json({'type': 'player_left', 'id': conn.id}) for m in room['members']))
-        await asyncio.gather(*(m.send_json({'type': 'room_updated', 'room': room_payload(room)}) for m in room['members']))
+    elif room['host'] == conn.id:
+        room['host'] = remaining[0].id
+    return room, remaining
+
+
+async def _notify_left(conn, room, remaining):
+    if room is None:
+        return
+    if remaining:
+        await send_many(remaining, {'type': 'player_left', 'id': conn.id})
+        await send_many(remaining, {'type': 'room_updated', 'room': room_payload(room)})
     await broadcast_rooms()
+
+
+async def leave_current_room(conn):
+    async with ROOM_LOCK:
+        room, remaining = _detach_from_room(conn)
+    await _notify_left(conn, room, remaining)
 
 
 async def dispatch(conn, msg):
@@ -190,22 +305,40 @@ async def dispatch(conn, msg):
             'max_players': max_players, 'members': [conn], 'host': conn.id,
             'created_at': int(time.time()),
         }
-        ROOMS[room['id']] = room
-        conn.room = room['id']
+        async with ROOM_LOCK:
+            while room['id'] in ROOMS:  # 6 hex chars can collide
+                room['id'] = uuid.uuid4().hex[:6]
+            ROOMS[room['id']] = room
+            conn.room = room['id']
         await conn.send_json({'type': 'room_joined', 'room': room_payload(room), 'you': conn.id})
         await broadcast_rooms()
     elif kind == 'join_room':
-        room = ROOMS.get(str(msg.get('room_id', '')))
-        if room is None:
-            return await send_error(conn, 'room not found')
-        if conn.room != room['id']:
-            if len(room['members']) >= room['max_players']:
-                return await send_error(conn, 'room is full')
-            await leave_current_room(conn)
-            room['members'].append(conn)
-            conn.room = room['id']
-            await asyncio.gather(*(m.send_json({'type': 'room_updated', 'room': room_payload(room)})
-                                   for m in room['members'] if m is not conn))
+        room_id = str(msg.get('room_id', ''))
+        # Check capacity, leave the old room and take the seat atomically:
+        # no await between the full-check and the append, so concurrent
+        # joiners cannot all pass the check and overfill the room.
+        async with ROOM_LOCK:
+            room = ROOMS.get(room_id)
+            if room is None:
+                outcome = 'room not found'
+                old_room, old_remaining, others = None, [], []
+            elif conn.room == room['id'] and conn in room['members']:
+                outcome = 'already in'
+                old_room, old_remaining, others = None, [], []
+            elif len(room['members']) >= room['max_players']:
+                outcome = 'room is full'
+                old_room, old_remaining, others = None, [], []
+            else:
+                outcome = 'joined'
+                old_room, old_remaining = _detach_from_room(conn)
+                room['members'].append(conn)
+                conn.room = room['id']
+                others = [m for m in room['members'] if m is not conn]
+        if outcome in ('room not found', 'room is full'):
+            return await send_error(conn, outcome)
+        if outcome == 'joined':
+            await _notify_left(conn, old_room, old_remaining)
+            await send_many(others, {'type': 'room_updated', 'room': room_payload(room)})
             await broadcast_rooms()
         await conn.send_json({'type': 'room_joined', 'room': room_payload(room), 'you': conn.id})
     elif kind == 'leave_room':
@@ -216,15 +349,16 @@ async def dispatch(conn, msg):
         if room is None:
             return await send_error(conn, 'not in a room')
         frame = {'type': 'relay', 'from': {'id': conn.id, 'name': conn.name}, 'data': msg.get('data')}
+        members = list(room['members'])  # snapshot: membership may change mid-send
         target = msg.get('to')
         if target is not None:
             # Private relay: deliver only to one other member, e.g. a card hand.
-            dest = next((m for m in room['members'] if m.id == str(target) and m is not conn), None)
+            dest = next((m for m in members if m.id == str(target) and m is not conn), None)
             if dest is None:
                 return await send_error(conn, 'target not in room')
             await dest.send_json(frame)
         else:
-            await asyncio.gather(*(m.send_json(frame) for m in room['members'] if m is not conn))
+            await send_many([m for m in members if m is not conn], frame)
     elif kind == 'ping':
         await conn.send_json({'type': 'pong'})
     else:
@@ -241,7 +375,24 @@ async def handle_text(conn, raw):
     await dispatch(conn, msg)
 
 
+async def heartbeat(conn):
+    '''Ping periodically; drop the connection if no frame (pong included)
+    has arrived within WS_READ_TIMEOUT, i.e. the peer is half-open.'''
+    while not conn.closed:
+        await asyncio.sleep(WS_PING_INTERVAL)
+        if conn.closed:
+            return
+        if time.monotonic() - conn.last_seen > WS_READ_TIMEOUT:
+            conn.close()
+            return
+        await conn.send_frame(0x9)
+
+
 async def ws_session(reader, writer, headers):
+    if not origin_allowed(headers):
+        writer.write(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
+        await writer.drain()
+        return
     key = headers.get('sec-websocket-key', '')
     if not key or headers.get('sec-websocket-version') != '13':
         writer.write(b'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n')
@@ -255,16 +406,32 @@ async def ws_session(reader, writer, headers):
     CONNS[conn.id] = conn
     buf = bytearray()
     buf_op = 0
+    ping_task = asyncio.create_task(heartbeat(conn))
     try:
-        while True:
-            fin, opcode, payload = await read_frame(reader)
+        while not conn.closed:
+            # Bound each frame read as well: a peer trickling a partial
+            # frame forever is dropped instead of pinning the session.
+            fin, opcode, payload = await asyncio.wait_for(
+                read_frame(reader), WS_READ_TIMEOUT)
+            conn.last_seen = time.monotonic()
             if opcode == 0x8:
                 await conn.send_frame(0x8, payload[:2])
                 break
+            if opcode == 0xA:  # pong: heartbeat satisfied, never rate limited
+                continue
+            if not conn.allow_message():
+                # Drop the excess frame (and any partial message it belonged
+                # to); tell the client at most once a second so the error
+                # itself cannot become a flood.
+                buf = bytearray()
+                buf_op = 0
+                now = time.monotonic()
+                if now - conn._rate_error_at >= 1.0:
+                    conn._rate_error_at = now
+                    await send_error(conn, 'rate limit exceeded')
+                continue
             if opcode == 0x9:
                 await conn.send_frame(0xA, payload)
-                continue
-            if opcode == 0xA:
                 continue
             if opcode in (0x0, 0x1, 0x2):
                 if opcode != 0x0:
@@ -278,9 +445,11 @@ async def ws_session(reader, writer, headers):
                     buf = bytearray()
                     if buf_op == 0x1:
                         await handle_text(conn, message)
-    except (asyncio.IncompleteReadError, ConnectionError, ValueError):
+    except (asyncio.IncompleteReadError, asyncio.TimeoutError,
+            ConnectionError, ValueError):
         pass
     finally:
+        ping_task.cancel()
         await leave_current_room(conn)
         CONNS.pop(conn.id, None)
         conn.closed = True
