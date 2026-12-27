@@ -1,25 +1,29 @@
 /* Poetry Match engine: pure logic, no DOM.
-   Board: a centered half-tile stepped pyramid of radical tiles (5 to 9 layers, bottom widest).
-   Side piles: two draw piles beside the tray. The tray auto-fuses components into any unfinished character of the excerpt.
+   Board: a centered half-tile stepped pyramid of radical tiles (5 to 8 layers, bottom widest).
+   Every component set is duplicated MULTIPLIER times, so a round has roughly 80 to 110 tiles.
+   Side piles: two draw piles beside the tray. The tray auto-fuses components into any unfinished character copy.
+   Win: board clear. Every tile (board, piles, tray) is consumed; each fusion removes exactly one copy of a character.
    Dictionary: window.CHAR_ATOMS (char_atoms.js) maps each corpus character to its 1 to 3 components. */
 (function (global) {
   'use strict';
 
   const TILE_W = 44;
   const TILE_H = 52;
-  const BOARD_W = 520;
+  const BOARD_W = 520; // logical board extent (last tile right edge is at most BOARD_W)
   const BOARD_H = 420;
-  const GX = 44;
+  const GX = 44; // same-layer grid step: adjacent tiles on one layer never overlap
   const GY = 52;
-  const PARITY_DX = 22;
+  const PARITY_DX = 22; // odd layers are offset half a tile so they interlock with the layer below
   const PARITY_DY = 26;
   const TRAY_CAP = 7;
   const SHORT_MAX = 60;
   const EXCERPT_MIN = 30;
   const EXCERPT_MAX = 50;
+  const MULTIPLIER = 2; // every component set is duplicated this many times
+  const TILES_PER_LAYER = 20; // target board tiles per layer
   const LAYER_MIN = 5;
-  const LAYER_MAX = 9;
-  const LAYER_TAPER = 0.78;
+  const LAYER_MAX = 8;
+  const LAYER_TAPER = 0.6; // top layer ellipse radius is (1 - LAYER_TAPER) of the bottom one
   const SIDE_FRACTION = 0.12;
   const SIDE_MAX = 14;
   const WAVE_SEED_STEP = 0x9E3779B9;
@@ -37,6 +41,7 @@
     };
   }
 
+  // Components of one character from the dictionary. A missing dictionary is a load error.
   function atomsOf(ch) {
     const dict = global.CHAR_ATOMS;
     if (!dict) throw new Error('char_atoms.js not loaded: CHAR_ATOMS missing');
@@ -44,6 +49,7 @@
     return s ? [...s] : [ch];
   }
 
+  // Random run of whole sentences inside ONE poem, totalling EXCERPT_MIN..EXCERPT_MAX characters.
   function sliceWithin(sents, rng) {
     const n = sents.length;
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -68,6 +74,7 @@
     return out;
   }
 
+  // Every client derives the same poem and excerpt from the shared seed.
   function buildRound(seed) {
     const lib = global.PoemLibrary;
     const s = seed >>> 0;
@@ -89,14 +96,19 @@
     return ((baseSeed >>> 0) + Math.imul(wave, WAVE_SEED_STEP)) >>> 0;
   }
 
+  // Two tiles overlap when both axis distances are under 85% of the tile size.
   function overlaps(a, b) {
     return Math.abs(a.px - b.px) < TILE_W * OVERLAP_RATIO && Math.abs(a.py - b.py) < TILE_H * OVERLAP_RATIO;
   }
 
+  // About TILES_PER_LAYER board tiles per layer, clamped to LAYER_MIN..LAYER_MAX layers.
   function layerCountFor(count) {
-    return Math.max(LAYER_MIN, Math.min(LAYER_MAX, Math.round(count / 12)));
+    return Math.max(LAYER_MIN, Math.min(LAYER_MAX, Math.round(count / TILES_PER_LAYER)));
   }
 
+  // Pyramid layout. Layer l (0 is the bottom) uses parity l % 2 so it interlocks with its neighbours
+  // at half-tile offsets. Each layer is an ellipse that shrinks toward the top, so the mesh tapers like a pyramid.
+  // Positions on one layer never overlap (grid step 44 x 52 is larger than the 85% overlap threshold).
   function makeLayout(rng, count) {
     if (count <= 0) return [];
     const L = layerCountFor(count);
@@ -105,7 +117,7 @@
     const weights = [];
     let wsum = 0;
     for (let l = 0; l < L; l++) {
-      const w = 1 - 0.5 * (l / L);
+      const w = 1 - 0.5 * (l / L); // bottom layers are heavier
       weights.push(w);
       wsum += w;
     }
@@ -143,6 +155,7 @@
       }
       leftover = need - taken;
     }
+    // Capacity fallback: fill any remaining slots on the lower layers, so no tile is dropped.
     for (let l = 0; leftover > 0 && l < L; l++) {
       const par = l % 2;
       for (let x = par * PARITY_DX; leftover > 0 && x <= BOARD_W - TILE_W + 0.01; x += GX) {
@@ -159,6 +172,8 @@
     return out;
   }
 
+  // Builds every tile. The shuffled list is split: board tiles get pyramid positions, the rest fill two side piles.
+  // home records where a tile returns to on move-out.
   function makeBoard(seed, tileChars) {
     const rng = mulberry32(seed);
     const order = tileChars.map((_, i) => i);
@@ -190,6 +205,7 @@
     return tiles;
   }
 
+  // A board tile is blocked when any tile on a higher layer overlaps it.
   function isBlocked(t, tiles) {
     if (t.loc !== 'board') return false;
     for (const o of tiles) {
@@ -198,6 +214,7 @@
     return false;
   }
 
+  // Top tile of a side pile (the only revealed one), or null.
   function topOfSide(tiles, side) {
     let best = null;
     for (const t of tiles) {
@@ -206,6 +223,7 @@
     return best;
   }
 
+  // Clickable now: an unblocked board tile, or the top tile of a side pile.
   function isAvailable(t, tiles) {
     if (t.loc === 'board') return !isBlocked(t, tiles);
     if (t.loc === 'left' || t.loc === 'right') {
@@ -215,6 +233,7 @@
     return false;
   }
 
+  // Finds a pending character copy (easiest first, then lowest index) whose components the tray holds.
   function findFusion(trayGlyphs, pending, atomsByIdx) {
     let best = null;
     for (const p of pending) {
@@ -248,6 +267,7 @@
       this.round = opts.round || null;
       this.chars = opts.chars.slice();
       this.atomsByIdx = opts.atomsByIdx.map((a) => a.slice());
+      this.multiplier = MULTIPLIER;
       this.trayCap = TRAY_CAP;
       this.waveBonus = 0;
       this.reset();
@@ -255,13 +275,16 @@
 
     reset() {
       const tileChars = [];
-      this.atomsByIdx.forEach((atoms, idx) => {
-        atoms.forEach((glyph) => tileChars.push({ glyph, owner: idx }));
-      });
+      for (let m = 0; m < this.multiplier; m++) {
+        this.atomsByIdx.forEach((atoms, idx) => {
+          atoms.forEach((glyph) => tileChars.push({ glyph, owner: idx }));
+        });
+      }
       this.tiles = makeBoard(this.seed, tileChars);
       this.seq = this.tiles.length + 1;
       this.tray = [];
-      this.filled = this.chars.map(() => false);
+      this.copies = this.chars.map(() => 0); // fused copies per character position
+      this.filled = this.chars.map(() => false); // lit on the target bar once one copy is fused
       this.matched = 0;
       this.moves = 0;
       this.shuffles = 0;
@@ -271,7 +294,8 @@
       this.final = 0;
     }
 
-    get total() { return this.chars.length; }
+    // Fusions needed to clear the board: every character position times its copies.
+    get total() { return this.chars.length * this.multiplier; }
 
     percent() { return Math.round(this.matched * 1000 / this.total) / 10; }
 
@@ -279,19 +303,21 @@
       return this.carry + (this.state === 'PLAYING' ? now - this.startAt : this.final);
     }
 
+    // Pending = character positions that still have copies to fuse.
     _pending() {
       const out = [];
-      this.filled.forEach((done, idx) => { if (!done) out.push({ idx }); });
+      this.copies.forEach((n, idx) => { if (n < this.multiplier) out.push({ idx }); });
       return out;
     }
 
     _snap() {
       this.history.push(JSON.stringify({
-        t: this.tiles, tray: this.tray, f: this.filled, m: this.matched, mv: this.moves, s: this.score, c: this.combo, q: this.seq,
+        t: this.tiles, tray: this.tray, cp: this.copies, f: this.filled, m: this.matched, mv: this.moves, s: this.score, c: this.combo, q: this.seq,
       }));
       if (this.history.length > 200) this.history.shift();
     }
 
+    // Fuses while the tray can complete any pending copy. Each fusion clears its component tiles.
     _fuseAll() {
       let gained = 0;
       for (;;) {
@@ -303,6 +329,7 @@
           this.tiles[this.tray[k]].loc = 'gone';
           this.tray.splice(k, 1);
         }
+        this.copies[f.idx]++;
         this.filled[f.idx] = true;
         this.matched++;
         gained++;
@@ -326,6 +353,7 @@
       }
     }
 
+    // Locked: tray full and no pending copy can fuse.
     _locked() {
       if (this.tray.length < this.trayCap) return false;
       const trayGlyphs = this.tray.map((id) => this.tiles[id].char);
@@ -362,6 +390,7 @@
       const s = JSON.parse(this.history.pop());
       this.tiles = s.t;
       this.tray = s.tray;
+      this.copies = s.cp;
       this.filled = s.f;
       this.matched = s.m;
       this.moves = s.mv;
@@ -372,6 +401,7 @@
       return true;
     }
 
+    // Re-lays the remaining board tiles on a fresh pyramid. Tray and side piles stay put.
     shuffle(now) {
       if (this.state === 'WON') return false;
       const remain = this.tiles.filter((t) => t.loc === 'board');
@@ -385,6 +415,7 @@
       return true;
     }
 
+    // Move-out: the latest tray tile returns home. Side-pile tiles go back on top of their pile.
     moveOut(now) {
       if (this.state === 'WON' || !this.tray.length) return false;
       this._snap();
@@ -419,7 +450,7 @@
   }
 
   global.PoetryEngine = {
-    TILE_W, TILE_H, BOARD_W, BOARD_H, TRAY_CAP, SHORT_MAX, LAYER_MIN, LAYER_MAX, MODES, SIDE_FRACTION,
+    TILE_W, TILE_H, BOARD_W, BOARD_H, TRAY_CAP, SHORT_MAX, LAYER_MIN, LAYER_MAX, MULTIPLIER, MODES, SIDE_FRACTION,
     mulberry32, buildRound, sliceWithin, waveSeed, layerCountFor,
     makeLayout, makeBoard, isBlocked, isAvailable, topOfSide, findFusion, atomsOf, createGame, PoetryGame,
   };
