@@ -35,6 +35,20 @@
     return c.rank;
   }
 
+  // 比较大小用：同 power，但副级牌不分花色、同级（power 里的花色偏移仅用于区分对子身份/排序）
+  function value(c, T) {
+    return c.suit !== 'X' && c.rank === T.level && c.suit !== T.suit ? 180 : power(c, T);
+  }
+
+  // 连对序号：在所属有效花色内相邻序号差 1 即相连。副牌抽走级牌后其上下点数相邻
+  // （如打 5 时 4 与 6 相邻）；主牌顺序为 …A < 副级牌 < 主级牌 < 小王 < 大王，
+  // 无主时级牌直接与小王相邻。主牌非级牌与副牌同用抽走级牌后的点数序号，最高为 13。
+  function seq(c, T) {
+    if (c.suit === 'X') return (T.suit ? 16 : 15) + (c.rank - 15);
+    if (c.rank === T.level) return c.suit === T.suit ? 15 : 14;
+    return c.rank - (c.rank > T.level ? 1 : 0);
+  }
+
   function pointsOf(cards) {
     return cards.reduce((s, c) => s + (c.suit === 'X' ? 0 : c.rank === 5 ? 5 : (c.rank === 10 || c.rank === 13) ? 10 : 0), 0);
   }
@@ -46,45 +60,83 @@
   }
 
   function decompose(cards, T) {
-    const byP = new Map();
-    cards.forEach((c) => { const p = power(c, T); if (!byP.has(p)) byP.set(p, []); byP.get(p).push(c); });
-    const ps = [...byP.keys()].sort((a, b) => b - a);
-    const comps = []; const used = new Map();
-    const runs = []; let cur = [];
-    ps.filter((p) => byP.get(p).length >= 2).forEach((p) => {
-      if (cur.length && cur[cur.length - 1] - p === 1) cur.push(p);
-      else { if (cur.length) runs.push(cur); cur = [p]; }
-    });
-    if (cur.length) runs.push(cur);
-    runs.forEach((run) => {
-      if (run.length < 2) return;
-      const cs = [];
-      run.forEach((p) => { cs.push(...byP.get(p).slice(0, 2)); used.set(p, 2); });
-      comps.push({ kind: 'tractor', cards: cs, max: run[0], pairs: run.length });
-    });
-    ps.forEach((p) => {
-      let rem = byP.get(p).slice(used.get(p) || 0);
-      while (rem.length >= 2) { comps.push({ kind: 'pair', cards: rem.slice(0, 2), max: p, pairs: 1 }); rem = rem.slice(2); }
-      rem.forEach((c) => comps.push({ kind: 'single', cards: [c], max: p, pairs: 0 }));
+    const comps = [];
+    // 按有效花色分别分解：不同花色的对子不能连成拖拉机
+    groupByEff(cards, T).forEach((group) => {
+      // 对子身份按 power 分组：须为完全相同的牌（如副级牌不同花色不成对）
+      const byP = new Map();
+      group.forEach((c) => { const p = power(c, T); if (!byP.has(p)) byP.set(p, []); byP.get(p).push(c); });
+      const units = []; // 每个元素是一个对子单位
+      byP.forEach((cs) => {
+        for (let i = 0; i + 1 < cs.length; i += 2) {
+          units.push({ cards: cs.slice(i, i + 2), seq: seq(cs[0], T), max: value(cs[0], T), used: false });
+        }
+      });
+      // 反复抽取最长的连对（按 seq 相邻判定，而非 power 数值差），余下对子单位再抽下一组
+      for (;;) {
+        const seqs = [...new Set(units.filter((u) => !u.used).map((u) => u.seq))].sort((a, b) => b - a);
+        let bestRun = []; let cur = [];
+        seqs.forEach((s) => {
+          if (cur.length && cur[cur.length - 1] - s === 1) cur.push(s);
+          else { if (cur.length > bestRun.length) bestRun = cur; cur = [s]; }
+        });
+        if (cur.length > bestRun.length) bestRun = cur;
+        if (bestRun.length < 2) break;
+        const cs = []; let max = 0;
+        bestRun.forEach((s) => {
+          const u = units.find((x) => !x.used && x.seq === s);
+          u.used = true; cs.push(...u.cards); if (u.max > max) max = u.max;
+        });
+        comps.push({ kind: 'tractor', cards: cs, max: max, pairs: bestRun.length });
+      }
+      units.filter((u) => !u.used).forEach((u) => comps.push({ kind: 'pair', cards: u.cards, max: u.max, pairs: 1 }));
+      byP.forEach((cs) => {
+        if (cs.length % 2) {
+          const c = cs[cs.length - 1];
+          comps.push({ kind: 'single', cards: [c], max: value(c, T), pairs: 0 });
+        }
+      });
     });
     return comps.sort((a, b) => b.max - a.max);
+  }
+
+  // 一手出牌的牌型：单一有效花色且分解为单个组件时为 single/pair/tractor，
+  // 否则为 throw（甩牌/复合牌型）。max 为该牌型比较大小用的最大值。
+  function shapeOf(cards, T) {
+    if (groupByEff(cards, T).size > 1) return { kind: 'throw', max: Math.max(...cards.map((c) => value(c, T))), pairs: 0 };
+    const comps = decompose(cards, T);
+    if (comps.length === 1) return { kind: comps[0].kind, max: comps[0].max, pairs: comps[0].pairs };
+    return {
+      kind: 'throw',
+      max: Math.max(...comps.map((c) => c.max)),
+      pairs: comps.reduce((s, c) => s + c.pairs, 0),
+    };
   }
 
   const pairUnits = (cards, T) => decompose(cards, T).reduce((s, c) => s + c.pairs, 0);
 
   function leadInfo(cards, T) {
     const entries = [...groupByEff(cards, T).entries()].sort((a, b) => b[1].length - a[1].length);
-    return { suit: entries[0][0], n: cards.length, pairs: pairUnits(entries[0][1], T), throw: entries.length > 1 };
+    const shape = shapeOf(cards, T);
+    return {
+      suit: entries[0][0], n: cards.length, pairs: pairUnits(entries[0][1], T),
+      throw: entries.length > 1, kind: shape.kind, max: shape.max,
+    };
   }
 
+  // hand 中是否存在能大过 comp 的同牌型（同花色须更大，主牌杀副牌不限大小）
   function canBeat(comp, hand, T) {
     const e = eff(comp.cards[0], T);
-    const pool = hand.filter((c) => {
-      const x = eff(c, T);
-      return x === 'T' ? (e !== 'T' || power(c, T) > comp.max) : (x === e && power(c, T) > comp.max);
-    });
-    if (!pool.length) return false;
-    return comp.kind === 'single' || pairUnits(pool, T) >= comp.pairs;
+    const beats = (pool, needBigger) => {
+      if (!pool.length) return false;
+      if (comp.kind === 'single') return pool.some((c) => !needBigger || value(c, T) > comp.max);
+      if (comp.kind === 'pair') {
+        return decompose(pool, T).some((x) => x.pairs >= 1 && (!needBigger || x.max > comp.max));
+      }
+      return decompose(pool, T).some((x) => x.kind === 'tractor' && x.pairs >= comp.pairs && (!needBigger || x.max > comp.max));
+    };
+    if (beats(hand.filter((c) => eff(c, T) === e), true)) return true;
+    return e !== 'T' && beats(hand.filter((c) => eff(c, T) === 'T'), false);
   }
 
   function throwOutcome(game, leader, cards) {
@@ -103,6 +155,16 @@
     const held = hand.filter((c) => eff(c, T) === lead.suit);
     if (played.length < Math.min(held.length, lead.n)) return '必须先出同花色牌';
     if (lead.pairs > 0 && pairUnits(played, T) < Math.min(lead.pairs, pairUnits(held, T))) return '有对子时需跟出对子';
+    // 领出拖拉机时，有拖拉机必须跟拖拉机（跟出长度以领出与自有拖拉机中较短者为准）
+    const leadKind = lead.kind || (lead.pairs >= 2 && lead.n === lead.pairs * 2 ? 'tractor' : null);
+    if (leadKind === 'tractor') {
+      const heldTractors = decompose(held, T).filter((c) => c.kind === 'tractor');
+      if (heldTractors.length) {
+        const need = Math.min(lead.pairs, Math.max(...heldTractors.map((c) => c.pairs)));
+        const got = Math.max(0, ...decompose(played, T).filter((c) => c.kind === 'tractor').map((c) => c.pairs));
+        if (got < need) return '有拖拉机时需跟出拖拉机';
+      }
+    }
     return null;
   }
 
@@ -190,14 +252,31 @@
 
   function resolveTrick(game) {
     const T = game.T; const leadSuit = game.lead.suit;
+    const leadShape = shapeOf(game.trick[0].cards, T);
     let best = null; let bestKey = null;
-    game.trick.forEach((p) => {
-      const tr = p.cards.filter((c) => eff(c, T) === 'T');
+    game.trick.forEach((p, idx) => {
       let key = null;
-      if (tr.length) key = [2, Math.max(...tr.map((c) => power(c, T)))];
-      else {
-        const same = p.cards.filter((c) => eff(c, T) === leadSuit);
-        if (same.length) key = [1, Math.max(...same.map((c) => power(c, T)))];
+      if (leadShape.kind === 'throw') {
+        // 甩牌保持原判定：含主牌者以最大主牌比，其次以领出花色最大牌比
+        const tr = p.cards.filter((c) => eff(c, T) === 'T');
+        if (tr.length) key = [2, Math.max(...tr.map((c) => value(c, T)))];
+        else {
+          const same = p.cards.filter((c) => eff(c, T) === leadSuit);
+          if (same.length) key = [1, Math.max(...same.map((c) => value(c, T)))];
+        }
+      } else if (idx === 0) {
+        key = [leadSuit === 'T' ? 2 : 1, leadShape.max];
+      } else {
+        // 跟牌须与领出同牌型（单张/对子/拖拉机）且全为领出花色或全为主牌，才有资格赢墩；
+        // 主牌同牌型杀副牌，同类之间比牌型最大值。牌型不符（如主 A 带小牌跟对子）不赢墩。
+        const effs = new Set(p.cards.map((c) => eff(c, T)));
+        if (effs.size === 1) {
+          const e = [...effs][0];
+          if (e === leadSuit || e === 'T') {
+            const s = shapeOf(p.cards, T);
+            if (s.kind === leadShape.kind && s.pairs === leadShape.pairs) key = [e === 'T' ? 2 : 1, s.max];
+          }
+        }
       }
       if (key && (!bestKey || key[0] > bestKey[0] || (key[0] === bestKey[0] && key[1] > bestKey[1]))) { best = p; bestKey = key; }
     });
@@ -245,10 +324,19 @@
     const want = Math.min(same.length, n);
     const picked = [];
     const pairsNeed = Math.min(game.lead.pairs, pairUnits(same, T));
-    let got = 0;
+    // 领出拖拉机且自有拖拉机时，自动跟牌也须跟出拖拉机（取最小拖拉机的低端连对）
+    if (game.lead.kind === 'tractor') {
+      const tractors = decompose(same, T).filter((c) => c.kind === 'tractor');
+      if (tractors.length) {
+        const need = Math.min(game.lead.pairs, Math.max(...tractors.map((c) => c.pairs)));
+        const chosen = tractors.filter((c) => c.pairs >= need).sort((a, b) => a.max - b.max)[0];
+        picked.push(...chosen.cards.slice(-2 * need));
+      }
+    }
+    let got = pairUnits(picked, T);
     [...new Set(same.map((c) => power(c, T)))].forEach((p) => {
       if (got >= pairsNeed) return;
-      const grp = same.filter((c) => power(c, T) === p);
+      const grp = same.filter((c) => power(c, T) === p && picked.indexOf(c) < 0);
       if (grp.length >= 2 && picked.length + 2 <= n) { picked.push(grp[0], grp[1]); got++; }
     });
     same.forEach((c) => { if (picked.length < want && picked.indexOf(c) < 0) picked.push(c); });
