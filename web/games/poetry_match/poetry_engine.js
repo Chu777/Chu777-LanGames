@@ -1,38 +1,30 @@
-/* Poetry Match engine: pure logic, no DOM. Mahjong-style board of radical components, two side draw piles flanking the 7-slot tray.
-   The tray auto-fuses components into any unfinished character of the poem excerpt. Layered occlusion (0.85 overlap rule), undo, shuffle, Race and Endless modes. */
+/* Poetry Match engine: pure logic, no DOM.
+   Board: a centered half-tile stepped pyramid of radical tiles (5 to 9 layers, bottom widest).
+   Side piles: two draw piles beside the tray. The tray auto-fuses components into any unfinished character of the excerpt.
+   Dictionary: window.CHAR_ATOMS (char_atoms.js) maps each corpus character to its 1 to 3 components. */
 (function (global) {
   'use strict';
 
   const TILE_W = 44;
   const TILE_H = 52;
-  const STEP_X = 22; // half-tile horizontal grid step
-  const STEP_Y = 26; // half-tile vertical grid step
-  const GRID_X = 23;
-  const GRID_Y = 11;
-  const BOARD_W = (GRID_X - 1) * STEP_X + TILE_W;
-  const BOARD_H = (GRID_Y - 1) * STEP_Y + TILE_H;
+  const BOARD_W = 520;
+  const BOARD_H = 420;
+  const GX = 44;
+  const GY = 52;
+  const PARITY_DX = 22;
+  const PARITY_DY = 26;
   const TRAY_CAP = 7;
-  const SHORT_MAX = 60; // poems whose full text is at most this many characters are played whole
+  const SHORT_MAX = 60;
   const EXCERPT_MIN = 30;
   const EXCERPT_MAX = 50;
   const LAYER_MIN = 5;
-  const LAYER_MAX = 7;
-  const LAYER_WEIGHT = 0.7; // each layer above holds 0.7x the tiles of the layer below
-  const LAYER_ATTEMPTS = 40;
-  const OVERLAP_RATIO = 0.85; // two tiles overlap when both axis distances are under 85% of tile size
-  const SIDE_FRACTION = 0.12; // share of all tiles placed into the two side draw piles
-  const SIDE_MAX = 14; // per side pile
+  const LAYER_MAX = 9;
+  const LAYER_TAPER = 0.78;
+  const SIDE_FRACTION = 0.12;
+  const SIDE_MAX = 14;
   const WAVE_SEED_STEP = 0x9E3779B9;
   const MODES = { RACE: 'race', ENDLESS: 'endless' };
-
-  // Hand-set radical decomposition for compound characters that the dictionary keeps whole.
-  const ATOM_OVERRIDES = {
-    '春': ['三', '人', '日'],
-    '砌': ['石', '七', '刀'],
-    '恰': ['忄', '合'],
-    '堪': ['土', '甚'],
-    '流': ['氵', '𠫓', '川'],
-  };
+  const OVERLAP_RATIO = 0.85;
 
   function mulberry32(seed) {
     let a = seed >>> 0;
@@ -45,16 +37,13 @@
     };
   }
 
-  // Components of one character. CHAR_ATOMS comes from char_atoms.js; a missing dictionary is a load error.
   function atomsOf(ch) {
-    if (ATOM_OVERRIDES[ch]) return ATOM_OVERRIDES[ch].slice();
     const dict = global.CHAR_ATOMS;
     if (!dict) throw new Error('char_atoms.js not loaded: CHAR_ATOMS missing');
     const s = dict[ch];
     return s ? [...s] : [ch];
   }
 
-  // Pick a random contiguous run of whole sentences inside ONE poem, totalling EXCERPT_MIN..EXCERPT_MAX characters.
   function sliceWithin(sents, rng) {
     const n = sents.length;
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -79,7 +68,6 @@
     return out;
   }
 
-  // Hands-free round selection. Every client calls this with the same seed and gets the same poem and excerpt.
   function buildRound(seed) {
     const lib = global.PoemLibrary;
     const s = seed >>> 0;
@@ -101,75 +89,76 @@
     return ((baseSeed >>> 0) + Math.imul(wave, WAVE_SEED_STEP)) >>> 0;
   }
 
-  // Occlusion rule: two board tiles overlap when both axis distances are under 85% of the tile size.
   function overlaps(a, b) {
     return Math.abs(a.px - b.px) < TILE_W * OVERLAP_RATIO && Math.abs(a.py - b.py) < TILE_H * OVERLAP_RATIO;
   }
 
   function layerCountFor(count) {
-    return Math.max(LAYER_MIN, Math.min(LAYER_MAX, Math.round(count / 8)));
+    return Math.max(LAYER_MIN, Math.min(LAYER_MAX, Math.round(count / 12)));
   }
 
-  function exposedCount(pts) {
-    let n = 0;
-    for (const p of pts) {
-      let covered = false;
-      for (const q of pts) {
-        if (q.layer > p.layer && overlaps(p, q)) { covered = true; break; }
-      }
-      if (!covered) n++;
-    }
-    return n;
-  }
-
-  // Returns null when this random attempt cannot place every tile without same-layer overlap.
-  function makeLayoutOnce(rng, count, layers) {
+  function makeLayout(rng, count) {
+    if (count <= 0) return [];
+    const L = layerCountFor(count);
+    const cx = (BOARD_W - TILE_W) / 2;
+    const cy = (BOARD_H - TILE_H) / 2;
     const weights = [];
     let wsum = 0;
-    for (let l = 0; l < layers; l++) { const w = Math.pow(LAYER_WEIGHT, l); weights.push(w); wsum += w; }
+    for (let l = 0; l < L; l++) {
+      const w = 1 - 0.5 * (l / L);
+      weights.push(w);
+      wsum += w;
+    }
     const quota = weights.map((w) => Math.floor(count * w / wsum));
     let rest = count - quota.reduce((a, b) => a + b, 0);
-    for (let i = 0; rest > 0; i++, rest--) quota[i % layers]++;
+    for (let i = 0; rest > 0; i = (i + 1) % L, rest--) quota[i]++;
+
     const out = [];
-    for (let l = 0; l < layers; l++) {
-      const same = [];
-      let need = quota[l];
-      for (let guard = 0; need > 0 && guard < 20000; guard++) {
-        const p = {
-          px: Math.floor(rng() * (GRID_X - 1)) * STEP_X,
-          py: Math.floor(rng() * (GRID_Y - 1)) * STEP_Y,
-          layer: l,
-        };
-        if (same.some((q) => overlaps(p, q))) continue;
-        same.push(p);
-        out.push(p);
-        need--;
+    const used = new Set();
+    let leftover = 0;
+    for (let l = 0; l < L; l++) {
+      const need = quota[l] + leftover;
+      const scale = 1 - LAYER_TAPER * (l / Math.max(1, L - 1));
+      const rx = cx * scale;
+      const ry = cy * scale;
+      const par = l % 2;
+      const cand = [];
+      for (let x = par * PARITY_DX; x <= BOARD_W - TILE_W + 0.01; x += GX) {
+        for (let y = par * PARITY_DY; y <= BOARD_H - TILE_H + 0.01; y += GY) {
+          const nx = (x - cx) / Math.max(1, rx);
+          const ny = (y - cy) / Math.max(1, ry);
+          const d = nx * nx + ny * ny;
+          if (d <= 1.0001) cand.push({ x, y, d: d + rng() * 0.12 });
+        }
       }
-      if (need > 0) return null;
+      cand.sort((a, b) => a.d - b.d);
+      let taken = 0;
+      for (const c of cand) {
+        if (taken >= need) break;
+        const key = l + ':' + c.x + ':' + c.y;
+        if (used.has(key)) continue;
+        used.add(key);
+        out.push({ px: c.x, py: c.y, layer: l });
+        taken++;
+      }
+      leftover = need - taken;
     }
+    for (let l = 0; leftover > 0 && l < L; l++) {
+      const par = l % 2;
+      for (let x = par * PARITY_DX; leftover > 0 && x <= BOARD_W - TILE_W + 0.01; x += GX) {
+        for (let y = par * PARITY_DY; leftover > 0 && y <= BOARD_H - TILE_H + 0.01; y += GY) {
+          const key = l + ':' + x + ':' + y;
+          if (used.has(key)) continue;
+          used.add(key);
+          out.push({ px: x, py: y, layer: l });
+          leftover--;
+        }
+      }
+    }
+    if (out.length !== count) throw new Error('layout failed: placed ' + out.length + ' of ' + count);
     return out;
   }
 
-  // Deep stacking: prefer the normal layer count, then allow more layers if packing fails.
-  function makeLayout(rng, count) {
-    const minExposed = Math.max(4, Math.floor(count * 0.2));
-    let best = null;
-    for (let layers = layerCountFor(count); layers <= LAYER_MAX + 2; layers++) {
-      for (let attempt = 0; attempt < LAYER_ATTEMPTS; attempt++) {
-        const pts = makeLayoutOnce(rng, count, layers);
-        if (!pts) continue;
-        const ex = exposedCount(pts);
-        if (!best || ex > best.ex) best = { pts, ex };
-        if (ex >= minExposed) return pts;
-      }
-      if (best) return best.pts;
-    }
-    if (best) return best.pts;
-    throw new Error('layout failed');
-  }
-
-  // Builds every tile. Board tiles get grid positions and layers. The last tiles of the shuffled list fill two side piles.
-  // stack is the pile order (higher = nearer the top). home records where a tile belongs when moved back out.
   function makeBoard(seed, tileChars) {
     const rng = mulberry32(seed);
     const order = tileChars.map((_, i) => i);
@@ -201,7 +190,6 @@
     return tiles;
   }
 
-  // A board tile is blocked when any tile on a higher layer overlaps it.
   function isBlocked(t, tiles) {
     if (t.loc !== 'board') return false;
     for (const o of tiles) {
@@ -210,7 +198,6 @@
     return false;
   }
 
-  // The top-most tile of a side pile (the only revealed one), or null when the pile is empty.
   function topOfSide(tiles, side) {
     let best = null;
     for (const t of tiles) {
@@ -219,7 +206,6 @@
     return best;
   }
 
-  // Clickable now: an unblocked board tile, or the top tile of a side pile.
   function isAvailable(t, tiles) {
     if (t.loc === 'board') return !isBlocked(t, tiles);
     if (t.loc === 'left' || t.loc === 'right') {
@@ -229,8 +215,6 @@
     return false;
   }
 
-  // Multiset of components still needed for an unfinished character, given the tray contents.
-  // Returns the first poem character (lowest index among the easiest) that the tray can complete, or null.
   function findFusion(trayGlyphs, pending, atomsByIdx) {
     let best = null;
     for (const p of pending) {
@@ -275,7 +259,7 @@
         atoms.forEach((glyph) => tileChars.push({ glyph, owner: idx }));
       });
       this.tiles = makeBoard(this.seed, tileChars);
-      this.seq = this.tiles.length + 1; // next stack number for a tile returning to a side pile
+      this.seq = this.tiles.length + 1;
       this.tray = [];
       this.filled = this.chars.map(() => false);
       this.matched = 0;
@@ -308,7 +292,6 @@
       if (this.history.length > 200) this.history.shift();
     }
 
-    // Fuse as long as the tray can complete any unfinished character. Each fusion clears its component tiles.
     _fuseAll() {
       let gained = 0;
       for (;;) {
@@ -343,14 +326,12 @@
       }
     }
 
-    // Locked: tray is full and no unfinished character can fuse with what is in it.
     _locked() {
       if (this.tray.length < this.trayCap) return false;
       const trayGlyphs = this.tray.map((id) => this.tiles[id].char);
       return !findFusion(trayGlyphs, this._pending(), this.atomsByIdx);
     }
 
-    // Click an available tile (unblocked board tile or top of a side pile). It moves to the tray, then fusion runs.
     clickTile(id, now) {
       if (this.state !== 'READY' && this.state !== 'PLAYING') return { ok: false, reason: 'not_playing' };
       const t = this.tiles[id];
@@ -391,7 +372,6 @@
       return true;
     }
 
-    // Re-scatter remaining board tiles with a fresh layout. Tray tiles and side piles stay put.
     shuffle(now) {
       if (this.state === 'WON') return false;
       const remain = this.tiles.filter((t) => t.loc === 'board');
@@ -405,7 +385,6 @@
       return true;
     }
 
-    // Move-out: the most recent tray tile returns to its home. Board tiles go back to the board, side-pile tiles go back on top of their pile.
     moveOut(now) {
       if (this.state === 'WON' || !this.tray.length) return false;
       this._snap();
@@ -433,24 +412,15 @@
     const chars = round.sentences.join('').split('');
     const atomsByIdx = chars.map((c) => atomsOf(c));
     return new PoetryGame({
-      mode,
-      seed: round.seed,
-      baseSeed,
-      wave,
-      score: opts.score,
-      combo: opts.combo,
-      bestCombo: opts.bestCombo,
-      carry: opts.carry,
-      round,
-      chars,
-      atomsByIdx,
+      mode, seed: round.seed, baseSeed, wave,
+      score: opts.score, combo: opts.combo, bestCombo: opts.bestCombo, carry: opts.carry,
+      round, chars, atomsByIdx,
     });
   }
 
   global.PoetryEngine = {
-    TILE_W, TILE_H, BOARD_W, BOARD_H, TRAY_CAP, SHORT_MAX, LAYER_MIN, LAYER_MAX, MODES,
-    ATOM_OVERRIDES, SIDE_FRACTION,
-    mulberry32, buildRound, sliceWithin, waveSeed, layerCountFor, exposedCount,
+    TILE_W, TILE_H, BOARD_W, BOARD_H, TRAY_CAP, SHORT_MAX, LAYER_MIN, LAYER_MAX, MODES, SIDE_FRACTION,
+    mulberry32, buildRound, sliceWithin, waveSeed, layerCountFor,
     makeLayout, makeBoard, isBlocked, isAvailable, topOfSide, findFusion, atomsOf, createGame, PoetryGame,
   };
 })(window);
