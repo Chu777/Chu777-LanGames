@@ -49,9 +49,21 @@
     return best;
   }
   function eligibleReturn(c, level) { return !isJoker(c) && c.rank >= 2 && c.rank <= 10 && c.rank !== level; }
-  function lowestEligible(hand, level) {
+  /* 还贡选择：优先最小的合格牌（2-10 非级牌）；手里没有合格牌时还最小的一张，
+     避免无牌可还卡死。 */
+  function returnChoice(hand, level) {
     var pool = hand.filter(function (c) { return eligibleReturn(c, level); });
-    return pool.length ? lowest(pool, level) : null;
+    return pool.length ? lowest(pool, level) : lowest(hand, level);
+  }
+  function canReturn(hand, card, level) {
+    if (eligibleReturn(card, level)) return true;
+    var hasEligible = hand.some(function (c) { return eligibleReturn(c, level); });
+    return !hasEligible && val(card.rank, level) === val(lowest(hand, level).rank, level);
+  }
+  /* 进贡牌：最大的一张，但逢人配（红桃级牌）不可进贡。 */
+  function tributeCard(hand, level) {
+    var pool = hand.filter(function (c) { return !isWild(c, level); });
+    return largest(pool.length ? pool : hand, level);
   }
   function pm(pairs) { var o = {}; pairs.forEach(function (p) { o[p[0]] = (o[p[0]] || 0) + p[1]; }); return o; }
 
@@ -101,14 +113,19 @@
           if (sameSuit && !hasJoker) add('straightFlush', r);
         }
       }
-      if (fits(pm([[14, 1], [2, 1], [3, 1], [4, 1], [5, 1]]))) add('straight', 1);
+      if (fits(pm([[14, 1], [2, 1], [3, 1], [4, 1], [5, 1]]))) {
+        add('straight', 1);
+        if (sameSuit && !hasJoker) add('straightFlush', 1);
+      }
       for (r = 2; r <= 14; r++) for (s = 2; s <= 14; s++) {
         if (s !== r && fits(pm([[r, 3], [s, 2]]))) add('full', val(r, level));
       }
       for (r = 2; r <= 14; r++) if (fits(pm([[r, 5]]))) add('bomb', val(r, level));
     } else if (n === 6) {
       for (r = 2; r <= 12; r++) if (fits(pm([[r, 2], [r + 1, 2], [r + 2, 2]]))) add('tube', r);
+      if (fits(pm([[14, 2], [2, 2], [3, 2]]))) add('tube', 1); // AA2233，A 作最小
       for (r = 2; r <= 13; r++) if (fits(pm([[r, 3], [r + 1, 3]]))) add('steel', r);
+      if (fits(pm([[14, 3], [2, 3]]))) add('steel', 1); // AAA222，A 作最小
       for (r = 2; r <= 14; r++) if (fits(pm([[r, 6]]))) add('bomb', val(r, level));
     } else if (n === 7 || n === 8) {
       for (r = 2; r <= 14; r++) if (fits(pm([[r, n]]))) add('bomb', val(r, level));
@@ -123,17 +140,22 @@
     return best;
   }
 
+  /* 炸弹层级：普通炸弹按张数（4<5<6<7<8），同花顺相当于 5 张炸弹——
+     大于普通 5 张炸弹、小于 6 张及以上炸弹；同层级再比点数（同花顺比最大顺子）。
+     王炸最大。 */
+  function bombTier(c) { return c.type === 'straightFlush' ? 5 : (c.type === 'bomb' ? c.size : 0); }
   function beats(a, b) {
     if (!b) return true;
     if (a.type === 'kingBomb') return b.type !== 'kingBomb';
     if (b.type === 'kingBomb') return false;
-    if (a.type === 'straightFlush') return b.type === 'straightFlush' ? a.key > b.key : true;
-    if (a.type === 'bomb') {
-      if (b.type === 'straightFlush') return false;
-      if (b.type === 'bomb') return a.size !== b.size ? a.size > b.size : a.key > b.key;
-      return true;
+    var ta = bombTier(a), tb = bombTier(b);
+    if (ta || tb) {
+      if (!tb) return true;
+      if (!ta) return false;
+      if (ta !== tb) return ta > tb;
+      if (a.type !== b.type) return a.type === 'straightFlush'; // 同花顺 > 普通 5 张炸弹
+      return a.key > b.key;
     }
-    if (b.type === 'straightFlush' || b.type === 'bomb') return false;
     return a.type === b.type && a.size === b.size && a.key > b.key;
   }
 
@@ -151,7 +173,8 @@
   function setDeadline(g, t) { g.deadline = t + (g.phase === 'return' ? RET_MS : TURN_MS); }
 
   function tributePlan(f) {
-    if (teamOf(f[0]) === teamOf(f[1])) return { mode: 'double', pairs: [{ from: f[2], to: f[0] }, { from: f[3], to: f[1] }] };
+    // 双下：末游向头游进贡、三游向二游进贡
+    if (teamOf(f[0]) === teamOf(f[1])) return { mode: 'double', pairs: [{ from: f[3], to: f[0] }, { from: f[2], to: f[1] }] };
     if (teamOf(f[3]) !== teamOf(f[0])) return { mode: 'single', pairs: [{ from: f[3], to: f[0] }] };
     return { mode: 'none', pairs: [] };
   }
@@ -172,7 +195,7 @@
     if (anti) { plan.mode = 'anti'; plan.pairs = []; }
     else if (plan.mode !== 'none') {
       plan.pairs.forEach(function (p) {
-        var card = largest(g.hands[p.from], g.level);
+        var card = tributeCard(g.hands[p.from], g.level);
         remove(g.hands[p.from], card.id);
         g.hands[p.to].push(card);
         p.card = card;
@@ -197,7 +220,7 @@
     if (idx < 0) return err('no tribute return required from this seat');
     var card = find(g.hands[seat], cardId);
     if (!card) return err('card not in hand');
-    if (!eligibleReturn(card, g.level)) return err('return card must be rank 2-10 and not the level rank');
+    if (!canReturn(g.hands[seat], card, g.level)) return err('还贡须为 2-10 的非级牌；无合格牌时只能还最小牌');
     var p = g.pending[idx];
     remove(g.hands[seat], cardId);
     g.hands[p.to].push(card);
@@ -272,7 +295,10 @@
     if (g.passes >= others.length) {
       var w = g.table.seat;
       g.table = null; g.passes = 0;
-      g.turn = g.finish.indexOf(w) >= 0 ? nextActive(g, w) : w;
+      // 接风：出完牌者最后一手无人压过时，由其对家领出（对家也已出完则顺延下家）
+      var partner = (w + 2) % 4;
+      g.turn = g.finish.indexOf(w) < 0 ? w
+        : (g.finish.indexOf(partner) < 0 ? partner : nextActive(g, w));
     } else {
       g.turn = nextActive(g, seat);
     }
@@ -290,7 +316,7 @@
     if (g.phase === 'return') {
       if (t < g.deadline) return;
       g.pending.slice().forEach(function (p) {
-        var c = lowestEligible(g.hands[p.from], g.level);
+        var c = returnChoice(g.hands[p.from], g.level);
         if (c) returnCard(g, p.from, c.id, t);
       });
       return;
@@ -304,7 +330,7 @@
   function botAct(g, seat) {
     if (g.phase === 'return') {
       var p = g.pending.filter(function (x) { return x.from === seat; })[0];
-      if (p) { var c = lowestEligible(g.hands[seat], g.level); if (c) returnCard(g, seat, c.id); }
+      if (p) { var c = returnChoice(g.hands[seat], g.level); if (c) returnCard(g, seat, c.id); }
       return;
     }
     if (g.phase !== 'play' || g.turn !== seat) return;
@@ -354,7 +380,10 @@
       var handHtml = '<div>' + NAMES[ME] + '（' + g.hands[ME].length + '张）：</div>' +
         g.hands[ME].slice().sort(function (a, b) { return val(b.rank, g.level) - val(a.rank, g.level); }).map(cardHtml).join('');
       handHtml += '<div>' + [1, 2, 3].map(function (s) { return NAMES[s] + ' ' + g.hands[s].length + '张'; }).join('　') + '</div>';
-      if (g.phase === 'return') handHtml += '<div>' + (pendingMe ? '请点选一张 2-10 的非级牌还贡' : '等待其他玩家还贡') + '</div>';
+      if (g.phase === 'return') handHtml += '<div>' + (pendingMe
+        ? (g.hands[ME].some(function (c) { return eligibleReturn(c, g.level); })
+          ? '请点选一张 2-10 的非级牌还贡' : '无 10 以下非级牌，请点选最小的一张还贡')
+        : '等待其他玩家还贡') + '</div>';
       document.getElementById('gd-hand').innerHTML = handHtml;
       var btns = '';
       if (g.phase === 'play' && g.turn === ME) {
@@ -414,6 +443,8 @@
   root.GuandanEngine = {
     SUITS: SUITS, makeDeck: makeDeck, analyze: analyze, beats: beats, tributePlan: tributePlan,
     newGame: newGame, startRound: startRound, play: play, pass: pass, returnCard: returnCard,
-    nextRound: nextRound, tick: tick, label: label, boot: boot
+    nextRound: nextRound, tick: tick, label: label, boot: boot,
+    val: val, isWild: isWild, eligibleReturn: eligibleReturn,
+    tributeCard: tributeCard, returnChoice: returnChoice, canReturn: canReturn
   };
 })(typeof window !== 'undefined' ? window : globalThis);
