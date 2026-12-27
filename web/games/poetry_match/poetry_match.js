@@ -11,13 +11,9 @@
     READY: '点击任意可见牌开始', PLAYING: '进行中', WON: '已完成', LOCKED: '卡住了：可撤销、移出或洗牌', FAILED: '对手已先完成',
   };
   const REASON_TEXT = {
-    blocked: '该牌被上层牌遮挡', tray_full: '暂存区已满，请撤销、移出或洗牌', gone: '该牌已被收走', not_playing: '本局已结束',
+    blocked: '该牌被上层牌遮挡', buried: '牌库中需先取出上层的牌', tray_full: '暂存区已满，请撤销、移出或洗牌', gone: '该牌已被收走', not_playing: '本局已结束',
   };
   const MODE_LABEL = { race: '经典竞速（一局一题）', endless: '无尽模式' };
-  const BLANK = 32;
-  const GAP = 6;
-  const SLOT_W = 40;
-  const SLOT_H = 46;
   const TRAY_H = 84;
   const WAVE_PAUSE_MS = 1400;
 
@@ -31,8 +27,12 @@
   let members = [];
   let finishedBy = null;
   let advanceTimer = 0;
+  let hoverId = -1;
   const rivals = {};
-  const view = { s: 1, ox: 0, oy: 0, W: 0, H: 0, cap: 10, panelH: 0 };
+  const view = {
+    s: 1, ox: 0, oy: 0, W: 0, H: 0, slotW: 40, slotH: 46, pad: 14,
+    trayX0: 0, trayY: 0, trayTotal: 0, pileLeftX: 0, pileRightX: 0,
+  };
   let lastPushPct = -1;
   let lastPushAt = 0;
   let toastTimer = 0;
@@ -97,6 +97,7 @@
     ctx.font = Math.round(px) + 'px "Kaiti","STKaiti","KaiTi","Noto Serif SC","Songti SC",serif';
   }
 
+  // Board scales to the space above the tray. The tray row and both side piles are sized from the canvas width.
   function layout() {
     const r = canvas.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
@@ -105,11 +106,17 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     view.W = r.width;
     view.H = r.height;
-    view.cap = Math.max(1, Math.floor((view.W - 24) / (BLANK + GAP)));
-    let rows = 0;
-    if (round) round.sentences.forEach((s) => { rows += Math.ceil(s.length / view.cap); });
-    view.panelH = 38 + rows * (BLANK + GAP) + 6;
-    const top = view.panelH + 6;
+    const pad = 14;
+    const unit = Math.floor((view.W - 16 - 2 * pad) / (E.TRAY_CAP + 2));
+    view.slotW = Math.max(22, Math.min(40, unit - 6));
+    view.slotH = Math.round(view.slotW * 46 / 40);
+    view.pad = pad;
+    view.trayTotal = E.TRAY_CAP * (view.slotW + 6) - 6;
+    view.trayX0 = view.W / 2 - view.trayTotal / 2;
+    view.trayY = view.H - TRAY_H + 26;
+    view.pileLeftX = view.trayX0 - pad - view.slotW;
+    view.pileRightX = view.trayX0 + view.trayTotal + pad;
+    const top = 6;
     const bottom = view.H - TRAY_H;
     const avail = Math.max(60, bottom - top);
     view.s = Math.max(0.3, Math.min((view.W - 16) / E.BOARD_W, (avail - 8) / E.BOARD_H, 1.5));
@@ -125,6 +132,7 @@
     round = g.round;
     mode = g.mode;
     finishedBy = null;
+    hoverId = -1;
     lastPushPct = -1;
     Object.keys(rivals).forEach((k) => { delete rivals[k]; });
     const p = round.poem;
@@ -243,18 +251,8 @@
     pushProgress(true);
   }
 
-  function currentSentenceIndex() {
-    let start = 0;
-    for (let i = 0; i < round.sentences.length; i++) {
-      const len = round.sentences[i].length;
-      if (game.matched < start + len) return i;
-      start += len;
-    }
-    return -1;
-  }
-
   // Two-state Mahjong tile.
-  // Clickable (unblocked): bright ivory face, deep ink text, 3-4px bevel on bottom/right, drop shadow, optional sky-blue hover ring.
+  // Clickable (available): bright ivory face, deep ink text, 3-4px bevel on bottom/right, drop shadow, sky-blue hover ring.
   // Blocked (covered): sunken dark slate face, dim muted text, no shadow, no bevel, plus a 0.45 dark wash over the face.
   // depth is kept for call-site compatibility and is not used by the two-state styling.
   function rectTile(x, y, w, h, ch, blocked, depth, hover) {
@@ -284,7 +282,6 @@
     }
 
     const bevel = Math.max(3, Math.min(4, w * 0.08));
-    // Base layer: bevel color plus the drop shadow. Visible as a 3-4px strip on the bottom and right edges.
     ctx.save();
     ctx.shadowColor = 'rgba(0,0,0,0.55)';
     ctx.shadowBlur = 8;
@@ -294,11 +291,9 @@
     rr(x, y, w, h, r);
     ctx.fill();
     ctx.restore();
-    // Face: bright ivory, sits above the bevel base.
     ctx.fillStyle = '#fbfaf6';
     rr(x, y, w - bevel, h - bevel, r);
     ctx.fill();
-    // Crisp deep ink text.
     ctx.fillStyle = '#0f172a';
     ctx.fillText(ch, x + (w - bevel) / 2, y + (h - bevel) * 0.43 + 1);
     if (hover) {
@@ -312,65 +307,51 @@
     }
   }
 
-  function drawPanel() {
-    const cur = currentSentenceIndex();
-    ctx.fillStyle = '#8aa597';
-    setFont(14);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText('拼句：按顺序填入空格', 12, 10);
-    let y = 38;
-    let g = 0;
-    round.sentences.forEach((sent, si) => {
-      for (let k = 0; k < sent.length; k++) {
-        const x = 12 + (k % view.cap) * (BLANK + GAP);
-        const yy = y + Math.floor(k / view.cap) * (BLANK + GAP);
-        const idx = g + k;
-        const done = game.filled[idx];
-        rr(x, yy, BLANK, BLANK, 6);
-        if (done) {
-          ctx.fillStyle = 'rgba(232,200,121,0.14)';
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(232,200,121,0.7)';
-          ctx.stroke();
-          ctx.fillStyle = '#e8c879';
-          setFont(BLANK * 0.62);
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(game.chars[idx], x + BLANK / 2, yy + BLANK / 2 + 1);
-        } else {
-          ctx.strokeStyle = si === cur ? '#6fbf9a' : '#2c4a3c';
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-        }
-      }
-      g += sent.length;
-      y += Math.ceil(sent.length / view.cap) * (BLANK + GAP);
-    });
-    ctx.lineWidth = 1;
-  }
-
+  // Board tiles, layer by layer. Upper layers are drawn last so they cover the lower ones.
   function drawBoard() {
+    const list = game.tiles.filter((t) => t.loc === 'board').sort((a, b) => a.layer - b.layer);
     let maxLayer = 0;
-    game.tiles.forEach((t) => { if (!t.removed && t.layer > maxLayer) maxLayer = t.layer; });
-    const sorted = game.tiles.filter((t) => !t.removed).sort((a, b) => a.layer - b.layer);
-    for (const t of sorted) {
+    list.forEach((t) => { if (t.layer > maxLayer) maxLayer = t.layer; });
+    for (const t of list) {
       const blocked = E.isBlocked(t, game.tiles);
       const depth = maxLayer > 0 ? t.layer / maxLayer : 1;
       rectTile(
         view.ox + t.px * view.s, view.oy + t.py * view.s,
-        E.TILE_W * view.s, E.TILE_H * view.s, t.char, blocked, depth, false
+        E.TILE_W * view.s, E.TILE_H * view.s, t.char, blocked, depth, !blocked && hoverId === t.id
       );
     }
   }
 
   function slotX(i) {
-    const total = E.TRAY_CAP * (SLOT_W + 6);
-    return view.W / 2 - total / 2 + i * (SLOT_W + 6);
+    return view.trayX0 + i * (view.slotW + 6);
+  }
+
+  function topTile(side) {
+    return E.topOfSide(game.tiles, side);
+  }
+
+  // Side draw pile: only the top tile is revealed and clickable. The tiles under it show as dark stacked edges.
+  function drawPile(side) {
+    const x = side === 'left' ? view.pileLeftX : view.pileRightX;
+    const y = view.trayY;
+    const list = game.tiles.filter((t) => t.loc === side).sort((a, b) => a.stack - b.stack);
+    const n = list.length;
+    ctx.strokeStyle = '#2c4a3c';
+    ctx.lineWidth = 1.5;
+    rr(x, y, view.slotW, view.slotH, 6);
+    ctx.stroke();
+    for (let k = Math.max(0, n - 4); k < n - 1; k++) {
+      const depth = n - 1 - k;
+      rectTile(x + 1, y - depth * 2 + 1, view.slotW - 2, view.slotH - 2, list[k].char, true, 0, false);
+    }
+    if (n > 0) {
+      const top = list[n - 1];
+      rectTile(x, y, view.slotW, view.slotH, top.char, false, 1, hoverId === top.id);
+    }
+    ctx.lineWidth = 1;
   }
 
   function drawTray() {
-    const y = view.H - TRAY_H + 26;
     ctx.fillStyle = '#8aa597';
     setFont(13);
     ctx.textAlign = 'center';
@@ -378,12 +359,12 @@
     ctx.fillText('暂存区 ' + game.tray.length + ' / ' + E.TRAY_CAP, view.W / 2, view.H - TRAY_H + 6);
     for (let i = 0; i < E.TRAY_CAP; i++) {
       const x = slotX(i);
-      rr(x, y, SLOT_W, SLOT_H, 6);
+      rr(x, view.trayY, view.slotW, view.slotH, 6);
       ctx.strokeStyle = '#2c4a3c';
       ctx.lineWidth = 1.5;
       ctx.stroke();
       if (i < game.tray.length) {
-        rectTile(x + 2, y + 2, SLOT_W - 4, SLOT_H - 4, game.tiles[game.tray[i]].char, false, 1, false);
+        rectTile(x + 2, view.trayY + 2, view.slotW - 4, view.slotH - 4, game.tiles[game.tray[i]].char, false, 1, false);
       }
     }
     ctx.lineWidth = 1;
@@ -419,23 +400,42 @@
       setFont(18);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('点击“新局”开始拼诗（诗句由房间种子自动抽取，房间内所有人同局）', view.W / 2, view.H / 2);
+      ctx.fillText('点击“新局”开始（诗句由房间种子自动抽取，房间内所有人同局）', view.W / 2, view.H / 2);
       return;
     }
-    drawPanel();
     drawBoard();
+    drawPile('left');
+    drawPile('right');
     drawTray();
     drawOverlay();
   }
 
+  // Topmost board tile under the point (blocked or not). Side piles are checked separately.
   function hitTile(x, y) {
     const bx = (x - view.ox) / view.s;
     const by = (y - view.oy) / view.s;
-    const sorted = game.tiles.filter((t) => !t.removed).sort((a, b) => b.layer - a.layer);
+    const sorted = game.tiles.filter((t) => t.loc === 'board').sort((a, b) => b.layer - a.layer);
     for (const t of sorted) {
       if (bx >= t.px && bx <= t.px + E.TILE_W && by >= t.py && by <= t.py + E.TILE_H) return t.id;
     }
     return -1;
+  }
+
+  // Top tile of a side pile under the point, or -1.
+  function hitPile(x, y) {
+    if (y < view.trayY || y > view.trayY + view.slotH) return -1;
+    for (const side of ['left', 'right']) {
+      const top = topTile(side);
+      if (!top) continue;
+      const px = side === 'left' ? view.pileLeftX : view.pileRightX;
+      if (x >= px && x <= px + view.slotW) return top.id;
+    }
+    return -1;
+  }
+
+  function pickId(x, y) {
+    const p = hitPile(x, y);
+    return p >= 0 ? p : hitTile(x, y);
   }
 
   function renderRivals() {
@@ -547,10 +547,23 @@
     bus.on('error', (m) => toast(m.message || '错误'));
   }
 
+  function pointAt(e) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!game) return;
+    const p = pointAt(e);
+    const id = pickId(p.x, p.y);
+    hoverId = id >= 0 && E.isAvailable(game.tiles[id], game.tiles) ? id : -1;
+  });
+  canvas.addEventListener('pointerleave', () => { hoverId = -1; });
+
   canvas.addEventListener('pointerdown', (e) => {
     if (!game) return;
-    const rect = canvas.getBoundingClientRect();
-    const id = hitTile(e.clientX - rect.left, e.clientY - rect.top);
+    const p = pointAt(e);
+    const id = pickId(p.x, p.y);
     if (id < 0) return;
     if (game.state === 'FAILED' || game.state === 'WON') { toast(REASON_TEXT.not_playing); return; }
     const res = game.clickTile(id, now());
@@ -575,11 +588,11 @@
   });
   $('btn-moveout').addEventListener('click', () => {
     if (!game) return;
-    if (game.moveOut(now())) { toast('已移出一张牌回盘面'); afterAction(); } else toast('暂存区没有可移出的牌');
+    if (game.moveOut(now())) { toast('已移出一张牌回原位'); afterAction(); } else toast('暂存区没有可移出的牌');
   });
   $('btn-shuffle').addEventListener('click', () => {
     if (!game) return;
-    if (game.shuffle(now())) { toast('已洗牌，剩余牌位已重排'); afterAction(); } else toast('当前无法洗牌');
+    if (game.shuffle(now())) { toast('已洗牌，盘面牌已重排'); afterAction(); } else toast('当前无法洗牌');
   });
   $('btn-rules').addEventListener('click', () => { $('rules').hidden = !$('rules').hidden; });
   $('rules').addEventListener('click', () => { $('rules').hidden = true; });
