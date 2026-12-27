@@ -253,41 +253,62 @@
     return -1;
   }
 
-  // depth: 0 = bottom layer, 1 = top layer. Lower tiles get deeper shadow and a darker tint.
-  function rectTile(x, y, w, h, ch, blocked, depth) {
-    const d = depth === undefined ? 1 : depth;
+  // Two-state Mahjong tile.
+  // Clickable (unblocked): bright ivory face, deep ink text, 3-4px bevel on bottom/right, drop shadow, optional sky-blue hover ring.
+  // Blocked (covered): sunken dark slate face, dim muted text, no shadow, no bevel, plus a 0.45 dark wash over the face.
+  // depth is kept for call-site compatibility and is not used by the two-state styling.
+  function rectTile(x, y, w, h, ch, blocked, depth, hover) {
     const r = Math.min(w, h) * 0.16;
     const face = h * 0.86;
-    ctx.fillStyle = 'rgba(0,0,0,' + (0.3 + 0.2 * d).toFixed(2) + ')';
-    rr(x + 1.5, y + 2 + 3 * d, w, h, r);
-    ctx.fill();
-    ctx.fillStyle = '#14402f';
-    rr(x, y, w, h, r);
-    ctx.fill();
-    const grad = ctx.createLinearGradient(x, y, x, y + face);
-    grad.addColorStop(0, '#fbf6e6');
-    grad.addColorStop(1, '#e6d6ad');
-    ctx.fillStyle = grad;
-    rr(x, y, w, face, r);
-    ctx.fill();
-    if (d < 1) {
-      ctx.fillStyle = 'rgba(0,0,0,' + ((1 - d) * 0.18).toFixed(2) + ')';
-      rr(x, y, w, face, r);
-      ctx.fill();
-    }
-    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
-    ctx.lineWidth = Math.max(1, w * 0.03);
-    rr(x + 1, y + 1, w - 2, face - 2, r);
-    ctx.stroke();
-    ctx.fillStyle = '#1d2b24';
+    const textY = y + face / 2 + 1;
     setFont(face * 0.62);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(ch, x + w / 2, y + face / 2 + 1);
+
     if (blocked) {
-      ctx.fillStyle = 'rgba(6,10,8,0.55)';
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.fillStyle = '#27272a';
       rr(x, y, w, h, r);
       ctx.fill();
+      ctx.fillStyle = 'rgba(82,82,91,0.45)';
+      ctx.fillText(ch, x + w / 2, textY);
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      rr(x, y, w, h, r);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    const bevel = Math.max(3, Math.min(4, w * 0.08));
+    // Base layer: bevel color plus the drop shadow. Visible as a 3-4px strip on the bottom and right edges.
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.55)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetX = 2;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = '#d6d3d1';
+    rr(x, y, w, h, r);
+    ctx.fill();
+    ctx.restore();
+    // Face: bright ivory, sits above the bevel base.
+    ctx.fillStyle = '#fbfaf6';
+    rr(x, y, w - bevel, h - bevel, r);
+    ctx.fill();
+    // Crisp deep ink text.
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(ch, x + (w - bevel) / 2, y + (h - bevel) * 0.43 + 1);
+    if (hover) {
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      rr(x - 1, y - 1, w + 2, h + 2, r + 1);
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -338,7 +359,7 @@
       const depth = maxLayer > 0 ? t.layer / maxLayer : 1;
       rectTile(
         view.ox + t.px * view.s, view.oy + t.py * view.s,
-        E.TILE_W * view.s, E.TILE_H * view.s, t.char, blocked, depth
+        E.TILE_W * view.s, E.TILE_H * view.s, t.char, blocked, depth, false
       );
     }
   }
@@ -362,7 +383,7 @@
       ctx.lineWidth = 1.5;
       ctx.stroke();
       if (i < game.tray.length) {
-        rectTile(x + 2, y + 2, SLOT_W - 4, SLOT_H - 4, game.tiles[game.tray[i]].char, false, 1);
+        rectTile(x + 2, y + 2, SLOT_W - 4, SLOT_H - 4, game.tiles[game.tray[i]].char, false, 1, false);
       }
     }
     ctx.lineWidth = 1;
