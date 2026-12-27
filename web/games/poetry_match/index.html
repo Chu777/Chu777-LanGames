@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>诗词消消乐</title>
 <style>
-:root{--bg:#0b0f0d;--panel:#121a16;--line:#2c4a3c;--gold:#e8c879;--amber:#f59e0b;--dim:#27272a;--text:#dfe9e2;--muted:#8aa597;--green:#6fbf9a;--hdr:44px}
+:root{--bg:#0b0f0d;--panel:#121a16;--line:#2c4a3c;--gold:#e8c879;--amber:#f59e0b;--text:#dfe9e2;--muted:#8aa597;--green:#6fbf9a;--hdr:44px}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
 body{display:flex;flex-direction:column}
@@ -25,22 +25,25 @@ a.btn{text-decoration:none}
 .progress{height:3px;flex:0 0 3px;background:#1a2620}
 .progress i{display:block;height:100%;width:0;background:var(--amber);transition:width .3s}
 
-/* Vertical bands of the play area (below header): 18% target bar, 52% board, 14% side piles, 16% tray. */
+/* Vertical bands of the play area (below header): 18% target panel, 52% board, 14% side piles, 16% tray. */
 #main{flex:1;min-height:0;display:flex;flex-direction:column}
-#band-top{height:18%;flex:0 0 18%;display:flex;flex-direction:column;overflow:hidden;padding:4px 12px 0}
+#band-top{height:18%;flex:0 0 18%;display:flex;flex-direction:column;overflow:hidden;padding:6px 12px 4px;gap:4px;min-height:0}
 #band-board{height:52%;flex:0 0 52%;position:relative;min-height:0}
 #band-piles{height:14%;flex:0 0 14%;position:relative;min-height:0}
 #band-tray{height:16%;flex:0 0 16%;position:relative;min-height:0}
 #band-board canvas,#band-piles canvas,#band-tray canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:manipulation}
-#band-board canvas{cursor:pointer}
-#band-piles canvas{cursor:pointer}
+#band-board canvas,#band-piles canvas{cursor:pointer}
 
-#target-bar{font-size:clamp(16px,2.6vw,26px);line-height:1.5;letter-spacing:.15em;text-align:center;font-family:"Kaiti","STKaiti","KaiTi","Noto Serif SC","Songti SC",serif;overflow:hidden;max-height:100%}
-#target-bar .ch{color:var(--dim);transition:color .25s,text-shadow .25s}
-#target-bar .ch.on{color:var(--amber);text-shadow:0 0 8px rgba(245,158,11,.7),0 0 2px #fde68a}
-#target-bar .sep{display:inline-block;width:.8em}
-#poem-title{font-size:12px;color:var(--gold);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#room-info{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Target poem panel: a framed scroll-like card with a clear border, shadow and inset base. */
+#target-panel{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:linear-gradient(180deg,#1f2a24 0%,#141d18 100%);border:1px solid #3f3f46;border-radius:12px;box-shadow:inset 0 1px 0 rgba(255,255,255,.06),inset 0 -2px 0 rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.55);padding:6px 14px;overflow:hidden}
+#target-bar{font-family:"Kaiti","STKaiti","KaiTi","Noto Serif SC","Songti SC",serif;text-align:center;line-height:1;max-width:100%;overflow:hidden}
+/* Each character sits in its own slot (a mahjong-style base). */
+#target-bar .ch{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;width:1.8em;height:1.8em;margin:3px 2px;font-size:clamp(14px,2.2vw,22px);border-radius:5px;background:linear-gradient(180deg,#2a3730,#1b2620);border:1px solid #3f3f46;color:rgba(244,244,245,.4);box-shadow:inset 0 1px 2px rgba(0,0,0,.5);transition:background .25s,color .25s,box-shadow .25s,border-color .25s}
+/* Fused: ivory base, near-black glyph, amber ring with glow. */
+#target-bar .ch.on{background:linear-gradient(180deg,#fef3c7,#fbfaf6);border:1px solid #f59e0b;color:#0f172a;font-weight:700;box-shadow:0 0 10px rgba(245,158,11,.85),0 0 2px #fde68a,inset 0 -2px 0 rgba(180,83,9,.35)}
+#target-bar .sep{display:inline-block;width:.9em}
+#poem-title{font-size:12px;color:var(--gold);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+#room-info{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
 #rivals{display:flex;flex-direction:column;gap:3px;overflow:auto;min-height:0}
 .rival{display:grid;grid-template-columns:90px 1fr 190px;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
 .rname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
@@ -85,7 +88,7 @@ a.btn{text-decoration:none}
 <div class="progress"><i id="progress-fill"></i></div>
 <div id="main">
   <div id="band-top">
-    <div id="target-bar" aria-label="目标诗句"></div>
+    <div id="target-panel"><div id="target-bar" aria-label="目标诗句"></div></div>
     <div id="poem-title"></div>
     <div id="room-info"></div>
     <div id="rivals"></div>
