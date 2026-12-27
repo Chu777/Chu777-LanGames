@@ -1,1 +1,93 @@
-PLACEHOLDER_HTML
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>诗词拼句竞速</title>
+<style>
+:root{--bg:#0b0f0d;--panel:#121a16;--line:#2c4a3c;--gold:#e8c879;--text:#dfe9e2;--muted:#8aa597;--green:#6fbf9a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0;font-weight:600;color:var(--gold)}
+.stats{display:flex;gap:12px;font-size:13px;color:var(--muted)}
+.stats b{color:var(--text);font-weight:600}
+.badge{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
+.spacer{flex:1}
+.btn{background:transparent;border:1px solid var(--line);color:var(--text);padding:6px 10px;border-radius:6px;cursor:pointer;font-size:13px}
+.btn:hover{border-color:var(--green)}
+.btn:disabled{opacity:.4;cursor:default}
+.btn-primary{border-color:var(--green);color:var(--green)}
+a.btn{text-decoration:none}
+.mode{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:13px}
+.mode:disabled{opacity:.4}
+.progress{height:3px;background:#1a2620}
+.progress i{display:block;height:100%;width:0;background:var(--gold);transition:width .3s}
+#room-info{font-size:12px;color:var(--muted);padding:6px 12px}
+#rivals{padding:0 12px 6px;display:flex;flex-direction:column;gap:4px}
+.rival{display:grid;grid-template-columns:90px 1fr 190px;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.rname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.rbar{height:6px;background:#1a2620;border-radius:3px;overflow:hidden}
+.rbar i{display:block;height:100%;background:var(--green)}
+.rpct{text-align:right}
+#poem-title{font-size:12px;color:var(--gold);padding:4px 12px 0}
+#board{flex:1;width:100%;min-height:0;display:block;touch-action:manipulation;cursor:pointer}
+#toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:rgba(18,26,22,.95);border:1px solid var(--line);color:var(--gold);padding:8px 14px;border-radius:8px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.show{opacity:1}
+#rules{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px}
+#rules[hidden]{display:none}
+#rules div{max-width:460px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px;font-size:14px;line-height:1.7}
+#rules h2{margin:0 0 6px;font-size:16px;color:var(--gold)}
+</style>
+</head>
+<body>
+<header>
+  <h1>诗词拼句竞速</h1>
+  <span id="conn" class="badge">连接中</span>
+  <select id="mode" class="mode" aria-label="游戏模式">
+    <option value="auto" selected>自动（按人数）</option>
+    <option value="endless">无尽模式</option>
+    <option value="race">经典竞速（一局一题）</option>
+  </select>
+  <div class="stats">
+    <span>用时 <b id="stat-time">00:00</b></span>
+    <span>波次 <b id="stat-wave">-</b></span>
+    <span>得分 <b id="stat-score">-</b></span>
+    <span>连击 <b id="stat-combo">0</b></span>
+    <span>步数 <b id="stat-moves">0</b></span>
+    <span>进度 <b id="stat-pct">0%</b></span>
+    <span id="stat-status">准备</span>
+  </div>
+  <div class="spacer"></div>
+  <button id="btn-new" class="btn btn-primary">新局</button>
+  <button id="btn-undo" class="btn" disabled>撤销</button>
+  <button id="btn-moveout" class="btn" disabled>移出</button>
+  <button id="btn-shuffle" class="btn">洗牌</button>
+  <button id="btn-rules" class="btn">玩法</button>
+  <a class="btn" href="/">大厅</a>
+</header>
+<div class="progress"><i id="progress-fill"></i></div>
+<div id="room-info"></div>
+<div id="poem-title"></div>
+<div id="rivals"></div>
+<canvas id="board"></canvas>
+<div id="toast"></div>
+<div id="rules" hidden>
+  <div>
+    <h2>玩法说明</h2>
+    <p>模式按人数自动选择：单人练习默认为无尽模式；房间内两人及以上默认为经典竞速（一局一题，先拼完者获胜）。人数变化时会自动切换，正在进行的一局不会被打断，新模式从下一局开始。</p>
+    <p>也可以在上方下拉框手动选择无尽模式或经典竞速，选择后保持手动，直到改回“自动（按人数）”。</p>
+    <p>无尽模式：每一波完成当前诗句即自动进入下一波，换新诗与新牌阵，分数与连击延续。每波完成奖励 100 乘以波数，并按用时加成。暂存区满且无法合成时游戏结束。</p>
+    <p>盘面的牌是汉字的部件（偏旁、部首等）。点击未被遮挡的牌放入底部暂存区（最多 7 张）；暂存区里凑齐某个未完成汉字的全部部件时，会自动合成该字并填入上方诗句的空格，无需手动选位。移出可把暂存区最后一张牌放回盘面。</p>
+    <p>盘面为 5 至 7 层堆叠，上层压住下层，越深层颜色越暗。</p>
+    <p>点击任意处关闭。</p>
+  </div>
+</div>
+<script src="../../sdk.js"></script>
+<script src="poems.js"></script>
+<script src="char_atoms.js"></script>
+<script src="poetry_engine.js"></script>
+<script src="poetry_match.js"></script>
+</body>
+</html>
