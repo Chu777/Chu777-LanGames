@@ -5,37 +5,52 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>诗词消消乐</title>
 <style>
-:root{--bg:#0b0f0d;--panel:#121a16;--line:#2c4a3c;--gold:#e8c879;--text:#dfe9e2;--muted:#8aa597;--green:#6fbf9a}
+:root{--bg:#0b0f0d;--panel:#121a16;--line:#2c4a3c;--gold:#e8c879;--amber:#f59e0b;--dim:#27272a;--text:#dfe9e2;--muted:#8aa597;--green:#6fbf9a;--hdr:44px}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
 body{display:flex;flex-direction:column}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
-header h1{font-size:16px;margin:0;font-weight:600;color:var(--gold)}
-.stats{display:flex;gap:12px;font-size:13px;color:var(--muted)}
+header{height:var(--hdr);flex:0 0 var(--hdr);display:flex;flex-wrap:nowrap;align-items:center;gap:8px 12px;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--line);overflow:hidden}
+header h1{font-size:16px;margin:0;font-weight:600;color:var(--gold);white-space:nowrap}
+.stats{display:flex;gap:12px;font-size:13px;color:var(--muted);white-space:nowrap}
 .stats b{color:var(--text);font-weight:600}
-.badge{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
+.badge{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 8px;white-space:nowrap}
 .spacer{flex:1}
-.btn{background:transparent;border:1px solid var(--line);color:var(--text);padding:6px 10px;border-radius:6px;cursor:pointer;font-size:13px}
+.btn{background:transparent;border:1px solid var(--line);color:var(--text);padding:5px 9px;border-radius:6px;cursor:pointer;font-size:13px;white-space:nowrap}
 .btn:hover{border-color:var(--green)}
 .btn:disabled{opacity:.4;cursor:default}
 .btn-primary{border-color:var(--green);color:var(--green)}
 a.btn{text-decoration:none}
-.mode{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:13px}
+.mode{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:13px}
 .mode:disabled{opacity:.4}
-.progress{height:3px;background:#1a2620}
-.progress i{display:block;height:100%;width:0;background:var(--gold);transition:width .3s}
-#room-info{font-size:12px;color:var(--muted);padding:6px 12px}
-#rivals{padding:0 12px 6px;display:flex;flex-direction:column;gap:4px}
+.progress{height:3px;flex:0 0 3px;background:#1a2620}
+.progress i{display:block;height:100%;width:0;background:var(--amber);transition:width .3s}
+
+/* Vertical bands of the play area (below header): 18% target bar, 52% board, 14% side piles, 16% tray. */
+#main{flex:1;min-height:0;display:flex;flex-direction:column}
+#band-top{height:18%;flex:0 0 18%;display:flex;flex-direction:column;overflow:hidden;padding:4px 12px 0}
+#band-board{height:52%;flex:0 0 52%;position:relative;min-height:0}
+#band-piles{height:14%;flex:0 0 14%;position:relative;min-height:0}
+#band-tray{height:16%;flex:0 0 16%;position:relative;min-height:0}
+#band-board canvas,#band-piles canvas,#band-tray canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:manipulation}
+#band-board canvas{cursor:pointer}
+#band-piles canvas{cursor:pointer}
+
+#target-bar{font-size:clamp(16px,2.6vw,26px);line-height:1.5;letter-spacing:.15em;text-align:center;font-family:"Kaiti","STKaiti","KaiTi","Noto Serif SC","Songti SC",serif;overflow:hidden;max-height:100%}
+#target-bar .ch{color:var(--dim);transition:color .25s,text-shadow .25s}
+#target-bar .ch.on{color:var(--amber);text-shadow:0 0 8px rgba(245,158,11,.7),0 0 2px #fde68a}
+#target-bar .sep{display:inline-block;width:.8em}
+#poem-title{font-size:12px;color:var(--gold);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#room-info{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#rivals{display:flex;flex-direction:column;gap:3px;overflow:auto;min-height:0}
 .rival{display:grid;grid-template-columns:90px 1fr 190px;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
 .rname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
 .rbar{height:6px;background:#1a2620;border-radius:3px;overflow:hidden}
 .rbar i{display:block;height:100%;background:var(--green)}
-.rpct{text-align:right}
-#poem-title{font-size:12px;color:var(--gold);padding:4px 12px 0}
-#board{flex:1;width:100%;min-height:0;display:block;touch-action:manipulation;cursor:pointer}
-#toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:rgba(18,26,22,.95);border:1px solid var(--line);color:var(--gold);padding:8px 14px;border-radius:8px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s}
+.rpct{text-align:right;white-space:nowrap}
+
+#toast{position:fixed;left:50%;bottom:calc(16% + 12px);transform:translateX(-50%);background:rgba(18,26,22,.95);border:1px solid var(--line);color:var(--gold);padding:8px 14px;border-radius:8px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:5}
 #toast.show{opacity:1}
-#rules{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px}
+#rules{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
 #rules[hidden]{display:none}
 #rules div{max-width:460px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px;font-size:14px;line-height:1.7}
 #rules h2{margin:0 0 6px;font-size:16px;color:var(--gold)}
@@ -68,10 +83,17 @@ a.btn{text-decoration:none}
   <a class="btn" href="/">大厅</a>
 </header>
 <div class="progress"><i id="progress-fill"></i></div>
-<div id="room-info"></div>
-<div id="poem-title"></div>
-<div id="rivals"></div>
-<canvas id="board"></canvas>
+<div id="main">
+  <div id="band-top">
+    <div id="target-bar" aria-label="目标诗句"></div>
+    <div id="poem-title"></div>
+    <div id="room-info"></div>
+    <div id="rivals"></div>
+  </div>
+  <div id="band-board"><canvas id="board"></canvas></div>
+  <div id="band-piles"><canvas id="piles"></canvas></div>
+  <div id="band-tray"><canvas id="tray"></canvas></div>
+</div>
 <div id="toast"></div>
 <div id="rules" hidden>
   <div>
@@ -80,8 +102,8 @@ a.btn{text-decoration:none}
     <p>也可以在上方下拉框手动选择无尽模式或经典竞速，选择后保持手动，直到改回“自动（按人数）”。</p>
     <p>无尽模式：每一波完成当前诗句即自动进入下一波，换新诗与新牌阵，分数与连击延续。每波完成奖励 100 乘以波数，并按用时加成。暂存区满且无法合成时游戏结束。</p>
     <p>盘面是纯粹的汉字部件（偏旁、部首等），堆叠成多层，上层压住下层。亮色的牌未被遮挡，可点击；暗色的牌被遮挡，暂时不能点。</p>
-    <p>点击可用的牌放入底部暂存区（最多 7 张）。暂存区里凑齐诗句中某个汉字的全部部件时，会自动合成该字并消除这些部件。</p>
-    <p>底部左右两侧是牌库，每侧只露出最上面一张牌，点击即可取入暂存区，露出下面的牌。移出可把暂存区最后一张牌放回原位（牌库来的牌放回牌库顶）。</p>
+    <p>点击可用的牌放入底部暂存区（最多 7 张）。暂存区里凑齐诗句中某个汉字的全部部件时，会自动合成该字并消除这些部件。上方诗句中，已合成的字会亮起金色。</p>
+    <p>中间下方是左右两侧牌库，每侧只露出最上面一张牌，角标显示剩余张数，点击即可取入暂存区。移出可把暂存区最后一张牌放回原位。</p>
     <p>点击任意处关闭。</p>
   </div>
 </div>

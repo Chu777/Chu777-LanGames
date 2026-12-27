@@ -1,10 +1,14 @@
-/* Poetry Match UI: canvas rendering, input, Race and Endless modes, LAN sync over GameBus. Logic lives in poetry_engine.js. */
+/* Poetry Match UI: target excerpt bar (DOM), board / side piles / tray canvases, input, Race and Endless modes, LAN sync over GameBus. Logic lives in poetry_engine.js. */
 (function () {
   'use strict';
   const E = window.PoetryEngine;
   const $ = (id) => document.getElementById(id);
-  const canvas = $('board');
-  const ctx = canvas.getContext('2d');
+  const boardCanvas = $('board');
+  const pileCanvas = $('piles');
+  const trayCanvas = $('tray');
+  const bcx = boardCanvas.getContext('2d');
+  const pcx = pileCanvas.getContext('2d');
+  const tcx = trayCanvas.getContext('2d');
   const bus = GameBus.fromLocation('poetry_match');
 
   const STATUS_TEXT = {
@@ -14,14 +18,18 @@
     blocked: '该牌被上层牌遮挡', buried: '牌库中需先取出上层的牌', tray_full: '暂存区已满，请撤销、移出或洗牌', gone: '该牌已被收走', not_playing: '本局已结束',
   };
   const MODE_LABEL = { race: '经典竞速（一局一题）', endless: '无尽模式' };
-  const TRAY_H = 84;
   const WAVE_PAUSE_MS = 1400;
+  const CASCADE_LAYERS = 3;
+  const CASCADE_DX = 3;
+  const CASCADE_DY = 3;
+  const COLOR_DIM = '#27272a';
+  const COLOR_LIT = '#f59e0b';
 
   let game = null;
   let round = null;
-  let mode = 'endless'; // mode of the game currently on the board
-  let manualOverride = false; // true when the user picked a fixed mode instead of auto
-  let currentStart = null; // { type: 'start', seed, mode }
+  let mode = 'endless';
+  let manualOverride = false;
+  let currentStart = null;
   let inRoom = false;
   let hostId = null;
   let members = [];
@@ -30,24 +38,25 @@
   let hoverId = -1;
   const rivals = {};
   const view = {
-    s: 1, ox: 0, oy: 0, W: 0, H: 0, slotW: 40, slotH: 46, pad: 14,
-    trayX0: 0, trayY: 0, trayTotal: 0, pileLeftX: 0, pileRightX: 0,
+    s: 1, ox: 0, oy: 0,
+    boardW: 0, boardH: 0, pileW: 0, pileH: 0, trayW: 0, trayH: 0,
+    slotW: 40, slotH: 46, trayX0: 0, trayY: 0, trayTotal: 0, pileY: 0,
+    pileLeftX: 0, pileRightX: 0,
   };
   let lastPushPct = -1;
   let lastPushAt = 0;
   let toastTimer = 0;
   let audio = null;
+  let barKey = '';
 
   const now = () => performance.now();
   const myName = () => bus.name || '我';
   const isHost = () => !inRoom || bus.playerId === hostId;
 
-  // Auto mode from room size: one player (or solo practice) is endless, two or more is one-round race.
   function autoMode() {
     return members.length > 1 ? 'race' : 'endless';
   }
 
-  // Safe element setter: silently skips when the element is absent from the page.
   function setText(id, text) {
     const el = $(id);
     if (el) el.textContent = text;
@@ -83,48 +92,86 @@
     return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
   }
 
-  function rr(x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
+  function rr(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
   }
 
-  function setFont(px) {
-    ctx.font = Math.round(px) + 'px "Kaiti","STKaiti","KaiTi","Noto Serif SC","Songti SC",serif';
+  function setFont(c, px) {
+    c.font = Math.round(px) + 'px "Kaiti","STKaiti","KaiTi","Noto Serif SC","Songti SC",serif';
   }
 
-  // Board scales to the space above the tray. The tray row and both side piles are sized from the canvas width.
-  function layout() {
+  function sizeCanvas(canvas, c) {
     const r = canvas.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(r.width * dpr);
-    canvas.height = Math.round(r.height * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    view.W = r.width;
-    view.H = r.height;
-    const pad = 14;
-    const unit = Math.floor((view.W - 16 - 2 * pad) / (E.TRAY_CAP + 2));
-    view.slotW = Math.max(22, Math.min(40, unit - 6));
-    view.slotH = Math.round(view.slotW * 46 / 40);
-    view.pad = pad;
-    view.trayTotal = E.TRAY_CAP * (view.slotW + 6) - 6;
-    view.trayX0 = view.W / 2 - view.trayTotal / 2;
-    view.trayY = view.H - TRAY_H + 26;
-    view.pileLeftX = view.trayX0 - pad - view.slotW;
-    view.pileRightX = view.trayX0 + view.trayTotal + pad;
-    const top = 6;
-    const bottom = view.H - TRAY_H;
-    const avail = Math.max(60, bottom - top);
-    view.s = Math.max(0.3, Math.min((view.W - 16) / E.BOARD_W, (avail - 8) / E.BOARD_H, 1.5));
-    view.ox = (view.W - E.BOARD_W * view.s) / 2;
-    view.oy = top + (avail - E.BOARD_H * view.s) / 2;
+    canvas.width = Math.max(1, Math.round(r.width * dpr));
+    canvas.height = Math.max(1, Math.round(r.height * dpr));
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: r.width, h: r.height };
   }
 
-  // Installs a freshly created game (race or endless wave) and refreshes the page for it.
+  function layout() {
+    const b = sizeCanvas(boardCanvas, bcx);
+    const p = sizeCanvas(pileCanvas, pcx);
+    const t = sizeCanvas(trayCanvas, tcx);
+    view.boardW = b.w;
+    view.boardH = b.h;
+    view.pileW = p.w;
+    view.pileH = p.h;
+    view.trayW = t.w;
+    view.trayH = t.h;
+
+    view.s = Math.max(0.3, Math.min((b.w - 12) / E.BOARD_W, (b.h - 8) / E.BOARD_H, 1.5));
+    view.ox = (b.w - E.BOARD_W * view.s) / 2;
+    view.oy = (b.h - E.BOARD_H * view.s) / 2;
+
+    const cap = E.TRAY_CAP;
+    const slotH = Math.min(t.h - 12, 54);
+    view.slotH = Math.max(24, slotH);
+    view.slotW = Math.max(20, Math.min(40, Math.floor((t.w - 24) / (cap + 1.4))));
+    view.trayTotal = cap * (view.slotW + 6) - 6;
+    view.trayX0 = t.w / 2 - view.trayTotal / 2;
+    view.trayY = (t.h - view.slotH) / 2;
+
+    view.pileY = Math.max(6, (p.h - view.slotH) / 2 + 2);
+    view.pileLeftX = view.trayX0 - view.slotW - 14;
+    view.pileRightX = view.trayX0 + view.trayTotal + 14;
+    renderTargetBar(true);
+  }
+
+  function renderTargetBar(force) {
+    const bar = $('target-bar');
+    if (!bar) return;
+    if (!game) {
+      if (force || barKey !== '') { bar.textContent = ''; barKey = ''; }
+      return;
+    }
+    const key = game.mode + ':' + game.seed + ':' + game.filled.map((f) => (f ? 1 : 0)).join('');
+    if (!force && key === barKey) return;
+    barKey = key;
+    bar.textContent = '';
+    let idx = 0;
+    round.sentences.forEach((sent, si) => {
+      for (const ch of sent) {
+        const span = document.createElement('span');
+        span.className = 'ch' + (game.filled[idx] ? ' on' : '');
+        span.textContent = ch;
+        bar.append(span);
+        idx++;
+      }
+      if (si < round.sentences.length - 1) {
+        const sep = document.createElement('span');
+        sep.className = 'sep';
+        bar.append(sep);
+      }
+    });
+  }
+
   function setupGame(g) {
     clearTimeout(advanceTimer);
     advanceTimer = 0;
@@ -139,24 +186,22 @@
     const wave = g.mode === E.MODES.ENDLESS ? '  ·  第 ' + g.wave + ' 波' : '';
     setText('poem-title', '《' + p.title + '》 ' + p.author + ' · ' + p.dynasty
       + (round.excerpt ? '（节选）' : '（全文）') + wave);
-    layout();
+    barKey = '';
+    renderTargetBar(true);
     renderRivals();
   }
 
-  // Keeps the dropdown showing either auto or the manual choice.
   function refreshSelect() {
     const sel = $('mode');
     if (sel) sel.value = manualOverride ? mode : 'auto';
   }
 
-  // Every client derives the game from the shared seed, so race boards and endless wave sequences match everywhere.
   function applyStart(seed, m) {
     const want = m === 'endless' ? 'endless' : 'race';
     setupGame(E.createGame({ mode: want, seed: seed, baseSeed: seed, wave: 1 }));
     refreshSelect();
   }
 
-  // Resolves the dropdown value to a concrete mode. 'auto' follows room size.
   function resolveSelectedMode() {
     const sel = $('mode');
     const v = sel ? sel.value : 'auto';
@@ -164,7 +209,6 @@
     return v === 'auto' ? autoMode() : v;
   }
 
-  // Hands-free: the host only presses start (or picks a mode). No poem or topic is chosen by a person.
   function startNew() {
     if (inRoom && !isHost()) { toast('只有房主可以开始新局'); return; }
     const seed = ((Math.floor(Math.random() * 0x7fffffff) ^ Date.now()) >>> 0);
@@ -175,8 +219,6 @@
     toast(m === 'endless' ? '无尽模式开始，第 1 波' : '经典竞速开始，诗句已随机抽取');
   }
 
-  // Re-evaluates the mode after the room size changes. Returns true when a new round was started.
-  // A round in progress is never interrupted; the new mode then applies on the next new round.
   function autoSwitch() {
     refreshSelect();
     const want = autoMode();
@@ -194,7 +236,6 @@
     return true;
   }
 
-  // Endless: carry score, combo and run time into the next wave, then build a fresh poem and board.
   function advanceWave() {
     advanceTimer = 0;
     if (!game || game.mode !== E.MODES.ENDLESS || game.state !== 'WON') return;
@@ -232,6 +273,7 @@
   }
 
   function afterAction() {
+    renderTargetBar(false);
     if (game.mode === E.MODES.ENDLESS) {
       if (game.state === 'WON' && !advanceTimer) {
         beep(988, 0.3);
@@ -251,123 +293,150 @@
     pushProgress(true);
   }
 
-  // Two-state Mahjong tile.
-  // Clickable (available): bright ivory face, deep ink text, 3-4px bevel on bottom/right, drop shadow, sky-blue hover ring.
-  // Blocked (covered): sunken dark slate face, dim muted text, no shadow, no bevel, plus a 0.45 dark wash over the face.
-  // depth is kept for call-site compatibility and is not used by the two-state styling.
-  function rectTile(x, y, w, h, ch, blocked, depth, hover) {
+  function drawTile(c, x, y, w, h, ch, blocked, hover) {
     const r = Math.min(w, h) * 0.16;
     const face = h * 0.86;
-    const textY = y + face / 2 + 1;
-    setFont(face * 0.62);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    setFont(c, face * 0.62);
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
 
     if (blocked) {
-      ctx.save();
-      ctx.shadowColor = 'transparent';
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = 0;
-      ctx.fillStyle = '#27272a';
-      rr(x, y, w, h, r);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(82,82,91,0.45)';
-      ctx.fillText(ch, x + w / 2, textY);
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      rr(x, y, w, h, r);
-      ctx.fill();
-      ctx.restore();
+      c.save();
+      c.shadowColor = 'transparent';
+      c.shadowBlur = 0;
+      c.shadowOffsetX = 0;
+      c.shadowOffsetY = 0;
+      c.fillStyle = COLOR_DIM;
+      rr(c, x, y, w, h, r);
+      c.fill();
+      c.fillStyle = 'rgba(82,82,91,0.45)';
+      c.fillText(ch, x + w / 2, y + face / 2 + 1);
+      c.fillStyle = 'rgba(0,0,0,0.45)';
+      rr(c, x, y, w, h, r);
+      c.fill();
+      c.restore();
       return;
     }
 
     const bevel = Math.max(3, Math.min(4, w * 0.08));
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.55)';
-    ctx.shadowBlur = 8;
-    ctx.shadowOffsetX = 2;
-    ctx.shadowOffsetY = 4;
-    ctx.fillStyle = '#d6d3d1';
-    rr(x, y, w, h, r);
-    ctx.fill();
-    ctx.restore();
-    ctx.fillStyle = '#fbfaf6';
-    rr(x, y, w - bevel, h - bevel, r);
-    ctx.fill();
-    ctx.fillStyle = '#0f172a';
-    ctx.fillText(ch, x + (w - bevel) / 2, y + (h - bevel) * 0.43 + 1);
+    c.save();
+    c.shadowColor = 'rgba(0,0,0,0.55)';
+    c.shadowBlur = 8;
+    c.shadowOffsetX = 2;
+    c.shadowOffsetY = 4;
+    c.fillStyle = '#d6d3d1';
+    rr(c, x, y, w, h, r);
+    c.fill();
+    c.restore();
+    c.fillStyle = '#fbfaf6';
+    rr(c, x, y, w - bevel, h - bevel, r);
+    c.fill();
+    c.fillStyle = '#0f172a';
+    c.fillText(ch, x + (w - bevel) / 2, y + (h - bevel) * 0.43 + 1);
     if (hover) {
-      ctx.save();
-      ctx.shadowColor = 'transparent';
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2;
-      rr(x - 1, y - 1, w + 2, h + 2, r + 1);
-      ctx.stroke();
-      ctx.restore();
+      c.save();
+      c.shadowColor = 'transparent';
+      c.strokeStyle = '#38bdf8';
+      c.lineWidth = 2;
+      rr(c, x - 1, y - 1, w + 2, h + 2, r + 1);
+      c.stroke();
+      c.restore();
     }
   }
 
-  // Board tiles, layer by layer. Upper layers are drawn last so they cover the lower ones.
   function drawBoard() {
+    const c = bcx;
+    c.clearRect(0, 0, view.boardW, view.boardH);
+    if (!game) return;
     const list = game.tiles.filter((t) => t.loc === 'board').sort((a, b) => a.layer - b.layer);
-    let maxLayer = 0;
-    list.forEach((t) => { if (t.layer > maxLayer) maxLayer = t.layer; });
     for (const t of list) {
       const blocked = E.isBlocked(t, game.tiles);
-      const depth = maxLayer > 0 ? t.layer / maxLayer : 1;
-      rectTile(
+      drawTile(
+        c,
         view.ox + t.px * view.s, view.oy + t.py * view.s,
-        E.TILE_W * view.s, E.TILE_H * view.s, t.char, blocked, depth, !blocked && hoverId === t.id
+        E.TILE_W * view.s, E.TILE_H * view.s,
+        t.char, blocked, !blocked && hoverId === t.id
       );
     }
   }
 
-  function slotX(i) {
-    return view.trayX0 + i * (view.slotW + 6);
-  }
-
-  function topTile(side) {
-    return E.topOfSide(game.tiles, side);
-  }
-
-  // Side draw pile: only the top tile is revealed and clickable. The tiles under it show as dark stacked edges.
   function drawPile(side) {
+    const c = pcx;
     const x = side === 'left' ? view.pileLeftX : view.pileRightX;
-    const y = view.trayY;
+    const y = view.pileY;
     const list = game.tiles.filter((t) => t.loc === side).sort((a, b) => a.stack - b.stack);
     const n = list.length;
-    ctx.strokeStyle = '#2c4a3c';
-    ctx.lineWidth = 1.5;
-    rr(x, y, view.slotW, view.slotH, 6);
-    ctx.stroke();
-    for (let k = Math.max(0, n - 4); k < n - 1; k++) {
-      const depth = n - 1 - k;
-      rectTile(x + 1, y - depth * 2 + 1, view.slotW - 2, view.slotH - 2, list[k].char, true, 0, false);
+    const w = view.slotW;
+    const h = view.slotH;
+
+    c.strokeStyle = '#2c4a3c';
+    c.lineWidth = 1.5;
+    rr(c, x, y, w, h, 6);
+    c.stroke();
+
+    const layers = Math.min(CASCADE_LAYERS, Math.max(0, n - 1));
+    for (let k = layers; k >= 1; k--) {
+      const ox = x + k * CASCADE_DX;
+      const oy = y + k * CASCADE_DY;
+      c.save();
+      c.fillStyle = 'rgba(12,18,15,' + (0.35 + 0.1 * (CASCADE_LAYERS - k)) + ')';
+      rr(c, ox, oy, w, h, 6);
+      c.fill();
+      c.restore();
     }
+
     if (n > 0) {
       const top = list[n - 1];
-      rectTile(x, y, view.slotW, view.slotH, top.char, false, 1, hoverId === top.id);
+      drawTile(c, x, y, w, h, top.char, false, hoverId === top.id);
+
+      setFont(c, 11);
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      const label = 'x' + n;
+      const bw = Math.max(26, c.measureText(label).width + 10);
+      const bx = x + w - bw / 2 + 4;
+      const by = y - 2;
+      c.fillStyle = '#0f172a';
+      rr(c, bx - bw / 2, by - 8, bw, 16, 8);
+      c.fill();
+      c.strokeStyle = COLOR_LIT;
+      c.lineWidth = 1;
+      rr(c, bx - bw / 2, by - 8, bw, 16, 8);
+      c.stroke();
+      c.fillStyle = COLOR_LIT;
+      c.fillText(label, bx, by);
     }
-    ctx.lineWidth = 1;
+    c.lineWidth = 1;
+  }
+
+  function drawPiles() {
+    pcx.clearRect(0, 0, view.pileW, view.pileH);
+    if (!game) return;
+    drawPile('left');
+    drawPile('right');
   }
 
   function drawTray() {
-    ctx.fillStyle = '#8aa597';
-    setFont(13);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText('暂存区 ' + game.tray.length + ' / ' + E.TRAY_CAP, view.W / 2, view.H - TRAY_H + 6);
+    const c = tcx;
+    c.clearRect(0, 0, view.trayW, view.trayH);
+    if (!game) return;
+    setFont(c, 12);
+    c.fillStyle = '#8aa597';
+    c.textAlign = 'center';
+    c.textBaseline = 'top';
+    c.fillText('暂存区 ' + game.tray.length + ' / ' + E.TRAY_CAP, view.trayW / 2, 2);
     for (let i = 0; i < E.TRAY_CAP; i++) {
-      const x = slotX(i);
-      rr(x, view.trayY, view.slotW, view.slotH, 6);
-      ctx.strokeStyle = '#2c4a3c';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+      const x = view.trayX0 + i * (view.slotW + 6);
+      const y = view.trayY;
+      c.strokeStyle = '#2c4a3c';
+      c.lineWidth = 1.5;
+      rr(c, x, y, view.slotW, view.slotH, 6);
+      c.stroke();
       if (i < game.tray.length) {
-        rectTile(x + 2, view.trayY + 2, view.slotW - 4, view.slotH - 4, game.tiles[game.tray[i]].char, false, 1, false);
+        drawTile(c, x + 2, y + 2, view.slotW - 4, view.slotH - 4, game.tiles[game.tray[i]].char, false, false);
       }
     }
-    ctx.lineWidth = 1;
+    c.lineWidth = 1;
   }
 
   function drawOverlay() {
@@ -384,34 +453,34 @@
       text = '对手已先完成诗句';
     }
     if (!text) return;
-    ctx.fillStyle = 'rgba(8,12,10,0.7)';
-    ctx.fillRect(0, view.H / 2 - 30, view.W, 60);
-    ctx.fillStyle = '#e8c879';
-    setFont(20);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, view.W / 2, view.H / 2);
+    bcx.fillStyle = 'rgba(8,12,10,0.7)';
+    bcx.fillRect(0, view.boardH / 2 - 26, view.boardW, 52);
+    bcx.fillStyle = '#e8c879';
+    setFont(bcx, 20);
+    bcx.textAlign = 'center';
+    bcx.textBaseline = 'middle';
+    bcx.fillText(text, view.boardW / 2, view.boardH / 2);
   }
 
   function draw() {
-    ctx.clearRect(0, 0, view.W, view.H);
     if (!game) {
-      ctx.fillStyle = '#8aa597';
-      setFont(18);
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('点击“新局”开始（诗句由房间种子自动抽取，房间内所有人同局）', view.W / 2, view.H / 2);
+      bcx.clearRect(0, 0, view.boardW, view.boardH);
+      bcx.fillStyle = '#8aa597';
+      setFont(bcx, 16);
+      bcx.textAlign = 'center';
+      bcx.textBaseline = 'middle';
+      bcx.fillText('点击“新局”开始（诗句由房间种子自动抽取，房间内所有人同局）', view.boardW / 2, view.boardH / 2);
+      pcx.clearRect(0, 0, view.pileW, view.pileH);
+      tcx.clearRect(0, 0, view.trayW, view.trayH);
       return;
     }
     drawBoard();
-    drawPile('left');
-    drawPile('right');
+    drawPiles();
     drawTray();
     drawOverlay();
   }
 
-  // Topmost board tile under the point (blocked or not). Side piles are checked separately.
-  function hitTile(x, y) {
+  function hitBoard(x, y) {
     const bx = (x - view.ox) / view.s;
     const by = (y - view.oy) / view.s;
     const sorted = game.tiles.filter((t) => t.loc === 'board').sort((a, b) => b.layer - a.layer);
@@ -421,21 +490,28 @@
     return -1;
   }
 
-  // Top tile of a side pile under the point, or -1.
   function hitPile(x, y) {
-    if (y < view.trayY || y > view.trayY + view.slotH) return -1;
+    if (y < view.pileY - 10 || y > view.pileY + view.slotH + 12) return -1;
     for (const side of ['left', 'right']) {
-      const top = topTile(side);
+      const top = E.topOfSide(game.tiles, side);
       if (!top) continue;
       const px = side === 'left' ? view.pileLeftX : view.pileRightX;
-      if (x >= px && x <= px + view.slotW) return top.id;
+      if (x >= px && x <= px + view.slotW + CASCADE_LAYERS * CASCADE_DX) return top.id;
     }
     return -1;
   }
 
-  function pickId(x, y) {
-    const p = hitPile(x, y);
-    return p >= 0 ? p : hitTile(x, y);
+  function localPoint(canvas, e) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  function pickAt(canvas, e) {
+    if (!game) return -1;
+    const p = localPoint(canvas, e);
+    if (canvas === boardCanvas) return hitBoard(p.x, p.y);
+    if (canvas === pileCanvas) return hitPile(p.x, p.y);
+    return -1;
   }
 
   function renderRivals() {
@@ -547,23 +623,16 @@
     bus.on('error', (m) => toast(m.message || '错误'));
   }
 
-  function pointAt(e) {
-    const rect = canvas.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  function onMove(e) {
+    if (!game) return;
+    const canvas = e.currentTarget;
+    const id = pickAt(canvas, e);
+    hoverId = id >= 0 && E.isAvailable(game.tiles[id], game.tiles) ? id : -1;
   }
 
-  canvas.addEventListener('pointermove', (e) => {
+  function onDown(e) {
     if (!game) return;
-    const p = pointAt(e);
-    const id = pickId(p.x, p.y);
-    hoverId = id >= 0 && E.isAvailable(game.tiles[id], game.tiles) ? id : -1;
-  });
-  canvas.addEventListener('pointerleave', () => { hoverId = -1; });
-
-  canvas.addEventListener('pointerdown', (e) => {
-    if (!game) return;
-    const p = pointAt(e);
-    const id = pickId(p.x, p.y);
+    const id = pickAt(e.currentTarget, e);
     if (id < 0) return;
     if (game.state === 'FAILED' || game.state === 'WON') { toast(REASON_TEXT.not_playing); return; }
     const res = game.clickTile(id, now());
@@ -572,7 +641,14 @@
     if (res.gained > 0) setTimeout(() => beep(1320, 0.12), 60);
     if (res.fused > 0) toast('合成 ' + res.fused + ' 字');
     afterAction();
-  });
+  }
+
+  boardCanvas.addEventListener('pointermove', onMove);
+  pileCanvas.addEventListener('pointermove', onMove);
+  boardCanvas.addEventListener('pointerleave', () => { hoverId = -1; });
+  pileCanvas.addEventListener('pointerleave', () => { hoverId = -1; });
+  boardCanvas.addEventListener('pointerdown', onDown);
+  pileCanvas.addEventListener('pointerdown', onDown);
 
   $('btn-new').addEventListener('click', startNew);
   const modeSel = $('mode');
