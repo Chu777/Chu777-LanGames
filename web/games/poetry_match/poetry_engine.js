@@ -34,9 +34,10 @@
     };
   }
 
-  // Components of one character. CHAR_ATOMS holds a single glyph for a whole character.
+  // Components of one character. CHAR_ATOMS is set by char_atoms.js on window; a missing dictionary is a load error.
   function atomsOf(ch) {
-    const dict = global.CHAR_ATOMS || {};
+    const dict = global.CHAR_ATOMS;
+    if (!dict) throw new Error('char_atoms.js not loaded: CHAR_ATOMS missing');
     const s = dict[ch];
     return s ? [...s] : [ch];
   }
