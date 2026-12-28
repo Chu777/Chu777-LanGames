@@ -46,7 +46,7 @@
     if (G.phase === 'declare' || G.phase === 'bottom' || G.phase === 'play') timer = setTimeout(onTimeout, E.TIMEOUT_MS);
   }
 
-  // 房主：广播公开快照，并向每位玩家私发其手牌，然后重设 15 秒计时
+  // 房主：广播公开快照，并向每位玩家私发其手牌，然后重设 60 秒计时
   function broadcast() {
     P = G ? pubState() : { phase: 'lobby' };
     bus.send({ kind: 'snap', pub: P });
@@ -60,7 +60,7 @@
     render();
   }
 
-  // 15 秒超时：亮主视为不亮；扣底与出牌按自动策略执行
+  // 60 秒超时：亮主视为不亮；扣底与出牌按自动策略执行
   function onTimeout() {
     if (!G) return;
     const id = order[G.turn];
@@ -211,7 +211,7 @@
     const mh = h('div', 'plate-head');
     mh.append(h('span', 'name', '你的手牌 ' + myHand.length + ' 张'));
     const myTurn = started && sIdx >= 0 && P.turn === sIdx;
-    mh.append(h('span', 'tag turn', myTurn ? '轮到你（15 秒内未操作将自动处理）' : ''));
+    mh.append(h('span', 'tag turn', myTurn ? '轮到你（60 秒内未操作将自动处理）' : ''));
     mine.append(mh);
     const hand = h('div', 'hand');
     const sortKey = (c) => (E.eff(c, T) === 'T' ? -1 : ['S', 'H', 'C', 'D'].indexOf(c.suit));
