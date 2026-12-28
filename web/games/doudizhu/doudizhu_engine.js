@@ -1,4 +1,4 @@
-/* 斗地主引擎（解耦模块）：叫抢地主、炸弹/王炸/春天倍数、15 秒出牌计时、5 局积分赛。
+/* 斗地主引擎（解耦模块）：叫抢地主、炸弹/王炸/春天倍数、60 秒出牌计时、5 局积分赛。
  * 房主为权威：持有完整牌局与手牌，广播公开快照；每位玩家手牌仅通过定向中继发给本人。
  * 依赖：../../sdk.js (GameBus)、../cards.js (Cards)。 */
 (function (global) {
@@ -6,7 +6,7 @@
 
   const SEATS = 3;
   const DEAL = 17;
-  const TURN_MS = 15000;
+  const TURN_MS = 60000;
   const MAX_ROUNDS = 5;
   const SUIT_ORDER = { S: 0, H: 1, C: 2, D: 3, X: 4 };
   const TYPE_NAME = {
@@ -584,6 +584,7 @@
       };
 
       const center = h('div', 'ct-center felt');
+      if (S.roundIndex) center.append(h('div', 'play-title', '第 ' + S.roundIndex + ' / ' + MAX_ROUNDS + ' 局'));
       center.append(h('div', 'play-title', headline()));
       if (S.phase === 'bidding' && S.bidLog.length) {
         center.append(h('div', 'muted', S.bidLog.map((b) => nm(ids[b.idx]) + (b.bid ? ' 叫 ' + b.bid + ' 分' : ' 不叫')).join('  ·  ')));
@@ -694,7 +695,7 @@
       seatMe.append(h('div', 'msg', S.notice || S.info || ''));
       bottom.append(seatMe);
       app.append(bottom);
-      app.append(h('div', 'muted rule', '斗地主规则：三人，叫分 1-3 分（可抢地主），底牌归地主；炸弹与王炸各翻倍，春天与反春天翻倍；每次出牌限时 15 秒，超时自动不出（领出则自动出最小单张）；共 5 局积分赛，第 5 局结束后显示排行榜。'));
+      app.append(h('div', 'muted rule', '斗地主规则：三人，叫分 1-3 分（可抢地主），底牌归地主；炸弹与王炸各翻倍，春天与反春天翻倍；每次出牌限时 60 秒，超时自动不出（领出则自动出最小单张）；共 5 局积分赛，第 5 局结束后显示排行榜。'));
     }
 
     function fmt(n) { return (n > 0 ? '+' : '') + n; }
