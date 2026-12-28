@@ -4,7 +4,7 @@
   var SUITS = ['S', 'H', 'C', 'D'];
   var SUIT_SYM = { S: '♠', H: '♥', C: '♣', D: '♦' };
   var SMALL = 16, BIG = 17;
-  var TURN_MS = 15000, RET_MS = 15000;
+  var TURN_MS = 60000, RET_MS = 60000;
   var RN = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
 
   function makeDeck() {
