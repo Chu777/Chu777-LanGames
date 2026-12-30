@@ -23,8 +23,16 @@
   .legend-title { font-size: 12px; color: #a8c7b5; }
   .legend { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; color: #d6e5dc; }
   .legend span { border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 999px; padding: 1px 8px; background: rgba(0, 0, 0, 0.25); }
-  .mj-btn { margin: 4px 4px 0 0; padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.35); color: #fef3c7; cursor: pointer; font-size: 14px; }
-  .mj-btn:hover { background: rgba(234,179,8,0.25); }
+  .mj-btn { margin: 6px 6px 0 0; padding: 10px 18px; border-radius: 999px; border: 2px solid rgba(255,255,255,0.25); background: rgba(0,0,0,0.4); color: #fef3c7; cursor: pointer; font-size: 17px; font-weight: 700; transition: transform .12s, box-shadow .12s, background .12s; animation: mj-pop .28s cubic-bezier(.2,1.6,.4,1); }
+  .mj-btn:hover { transform: translateY(-2px) scale(1.05); background: rgba(234,179,8,0.3); }
+  .mj-btn:active { transform: scale(.94); }
+  @keyframes mj-pop { from { transform: scale(.5); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  @keyframes mj-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(248,113,113,.7); } 50% { box-shadow: 0 0 0 10px rgba(248,113,113,0); } }
+  .mj-act-hu { background: linear-gradient(180deg,#ef4444,#991b1b); border-color: #fca5a5; color: #fff; animation: mj-pop .28s cubic-bezier(.2,1.6,.4,1), mj-pulse 1s infinite; }
+  .mj-act-gang { background: linear-gradient(180deg,#a855f7,#6b21a8); border-color: #d8b4fe; color: #fff; }
+  .mj-act-peng { background: linear-gradient(180deg,#3b82f6,#1e40af); border-color: #93c5fd; color: #fff; }
+  .mj-act-chi { background: linear-gradient(180deg,#22c55e,#166534); border-color: #86efac; color: #fff; }
+  .mj-act-pass { opacity: .75; font-size: 14px; padding: 8px 14px; }
   #start { margin-top: 8px; padding: 8px 14px; border-radius: 8px; border: 1px solid #eab308; background: rgba(234,179,8,0.2); color: #fde68a; cursor: pointer; }
   #start[hidden] { display: none; }
 </style></head>
@@ -37,7 +45,7 @@
     <div id='msg'></div>
     <div id='seatinfo'></div><div id='waits'></div>
     <button id='start' type='button' hidden>开局发牌</button>
-    <div class='hint'>满 4 人房主开局。点手牌打出，他人打牌时可【吃】【碰】【杠】【胡】【过】。支持七对、十三幺、抢杠胡，听牌自动提示；按番结算，庄家轮换、连庄。</div>
+    <div class='hint'>满 4 人房主开局。点选手牌上抬，再点一次/双击/向上拖打出（方向键选牌、回车出牌）；他人打牌时 6 秒内可【吃】【碰】【杠】【胡】【过】。支持七对、十三幺、抢杠胡，听牌自动提示；胡牌弹出番型与四家结算面板。</div>
     <div id='claim-actions'></div>
     <div id='self-actions'></div>
     <div class='legend-title'>牌型</div>

@@ -8,7 +8,7 @@
   const PHASE_TEXT = { waiting: '等待开局', drawing: '摸牌中', discarding: '出牌中', claiming: '等待吃碰杠胡', finished: '本局结束' };
   const SERIF = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
   const HAND = { x: 30, y: 716, step: 46, w: 40, h: 58, gap: 14 };
-  const POOL = { x: 250, y: 182, cols: 10, stepX: 46, stepY: 62, w: 40, h: 56 };
+  const POOL = { x: 250, y: 398, cols: 10, stepX: 46, stepY: 62, w: 40, h: 56 };
   const canvas = document.getElementById('board');
   const ctx = canvas.getContext('2d');
   const bus = GameBus.fromLocation('mahjong');
@@ -23,6 +23,12 @@
   let drawReqPending = false;
   let msg = '';
   let hoverIdx = -1;
+  let selectedIdx = -1;       // 已选中（上抬）的手牌，再点一次/双击/上拖打出
+  let dragStart = null;       // {idx,x,y} 拖拽出牌起点
+  let claimSeenAt = 0, claimSeenKey = ''; // 本端看到声明窗口的时刻，用于倒计时条
+  let turnSeenAt = Date.now(), turnSeenKey = '';
+  let actionBanner = null;    // {text,color,at} 吃/碰/杠/胡大字反馈
+  let audioCtx = null;
   let S = fresh();
   let claimTimer = null, claimTimerFor = null;  // 吃碰杠胡 6 秒超时
   let drawTimer = null, drawRetries = 0;        // 摸牌请求 1 秒重试
@@ -31,7 +37,7 @@
   function fresh() {
     return {
       phase: 'waiting', seats: [], turn: 0, counts: [0, 0, 0, 0], melds: [[], [], [], []],
-      discards: [], wall: 0, hand: [], hasFresh: false, claim: null, winner: null, reveal: null,
+      discards: [], discardOwners: [], wall: 0, hand: [], hasFresh: false, claim: null, winner: null, reveal: null,
       skipped: [[], [], [], []], dealer: 0, streak: 0, scores: [0, 0, 0, 0],
       settlement: null, nextDealer: 0, nextStreak: 0,
     };
@@ -46,7 +52,33 @@
     stopDrawTimer();
     drawRetries = 0;
     msg = text;
+    selectedIdx = -1; dragStart = null; actionBanner = null; claimSeenKey = '';
   }
+  // ---------- 视听反馈（纯本端，不进牌局状态） ----------
+  function beep(freq, dur, type) {
+    try {
+      const AC = typeof AudioContext !== 'undefined' ? AudioContext : (typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null);
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = type || 'sine'; o.frequency.value = freq;
+      g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + (dur || 0.12));
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + (dur || 0.12));
+    } catch (e) { /* 无音频环境静默 */ }
+  }
+  function showAction(text, color, freq) {
+    actionBanner = { text, color: color || '#fde68a', at: Date.now() };
+    beep(freq || 660, text === '胡' || text === '自摸' ? 0.45 : 0.14, text === '胡' ? 'triangle' : 'sine');
+  }
+  function seatRelative(seat, mySeat) { return (seat - mySeat + 4) % 4; } // 0下 1右 2上 3左
+  function settlementRows(st, scores) {
+    if (!st) return [];
+    return [0, 1, 2, 3].map((seat) => ({ seat, delta: st.deltas[seat], score: scores[seat] }));
+  }
+
 
   // ---------- 牌的基础工具 ----------
   const sameTile = (a, b) => a.s === b.s && a.v === b.v;
@@ -402,6 +434,7 @@
       case 'draw_game': {
         if (!inGame()) break;
         S.winner = null;
+        showAction('流局', '#a8c7b5', 330);
         setMsg('流局：牌墙已摸完' + finishRound(null, 0, null));
         break;
       }
@@ -411,6 +444,9 @@
         const tile = { s: e.tile.s, v: e.tile.v };
         S.counts[e.seat]--;
         S.discards.push(tile);
+        S.discardOwners.push(e.seat);
+        selectedIdx = -1;
+        beep(520, 0.07);
         if (e.seat === mine()) { removeN(S.hand, tile, 1); S.hasFresh = false; sortHand(); }
         S.phase = 'claiming';
         S.claim = { kind: 'discard', discarder: e.seat, tile, opts: e.opts || {}, decisions: {}, pending: null, resolved: false };
@@ -434,7 +470,8 @@
         const tiles = (e.hand || []).map((t) => ({ s: t.s, v: t.v }));
         if (tiles.length !== S.counts[e.seat] || !isWinTiles(tiles, S.melds[e.seat].length)) break;
         S.winner = e.seat;
-        S.reveal = { seat: e.seat, tiles, fan: scoreWin(tiles, S.melds[e.seat]) };
+        S.reveal = { seat: e.seat, tiles, melds: S.melds[e.seat].slice(), how: '自摸', fan: scoreWin(tiles, S.melds[e.seat]) };
+        showAction('自摸', '#fbbf24', 880);
         setMsg(seatLabel(e.seat) + '自摸胡牌 · ' + fanText(S.reveal.fan) + finishRound(e.seat, S.reveal.fan.total, 'all'));
         break;
       }
@@ -449,6 +486,7 @@
         if (own) pendingAgangTile = null;
         S.phase = 'drawing';
         S.turn = e.seat;
+        showAction('暗杠', '#c084fc', 740);
         setMsg(seatLabel(e.seat) + '暗杠，补牌');
         break;
       }
@@ -518,6 +556,7 @@
         if (m) { m.type = 'gang'; m.tiles.push({ s: tile.s, v: tile.v }); }
         S.turn = d;
         S.phase = 'drawing';
+        showAction('杠', '#c084fc', 740);
         setMsg(seatLabel(d) + '加杠成立，补牌');
         return;
       }
@@ -526,12 +565,13 @@
       setMsg('无人吃碰杠胡，轮到' + SEAT_NAME[S.turn] + '家摸牌');
       return;
     }
-    if (c.kind === 'discard') S.discards.pop();
+    if (c.kind === 'discard') { S.discards.pop(); S.discardOwners.pop(); }
     if (act === 'hu') {
       const hand = c.decisions[winner].hand.map((t) => ({ s: t.s, v: t.v }));
       S.winner = winner;
       const tiles = hand.concat([{ s: tile.s, v: tile.v }]);
-      S.reveal = { seat: winner, tiles, fan: scoreWin(tiles, S.melds[winner]) };
+      S.reveal = { seat: winner, tiles, melds: S.melds[winner].slice(), how: c.kind === 'qianggang' ? '抢杠胡' : '荣和', fan: scoreWin(tiles, S.melds[winner]) };
+      showAction('胡', '#f87171', 880);
       const how = c.kind === 'qianggang' ? '抢杠胡 ' : '荣和 ';
       setMsg(seatLabel(winner) + how + Tiles.label(tile) + ' · ' + fanText(S.reveal.fan)
         + finishRound(winner, S.reveal.fan.total, d));
@@ -546,6 +586,7 @@
       if (winner === mine()) { removeN(S.hand, tile, n); S.hasFresh = false; sortHand(); }
       S.turn = winner;
       S.phase = act === 'peng' ? 'discarding' : 'drawing';
+      showAction(act === 'peng' ? '碰' : '杠', act === 'peng' ? '#60a5fa' : '#c084fc', act === 'peng' ? 620 : 740);
       setMsg(seatLabel(winner) + (act === 'peng' ? '碰 ' : '杠 ') + Tiles.label(tile));
       return;
     }
@@ -562,6 +603,7 @@
     }
     S.turn = winner;
     S.phase = 'discarding';
+    showAction('吃', '#4ade80', 560);
     setMsg(seatLabel(winner) + '吃 ' + Tiles.label(tile));
   }
 
@@ -783,82 +825,253 @@
       x += 6;
     });
   }
+  function drawCenter() {
+    const cx = W / 2, cy = 300;
+    // 中央罗盘：四家方位、庄家、剩余牌数、当前回合方向
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.38)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(253,230,138,0.35)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, 48, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1; ctx.stroke();
+    const m = Math.max(0, mine());
+    const pos = [[0, 40], [40, 0], [0, -40], [-40, 0]]; // 下右上左
+    for (let rel = 0; rel < 4; rel++) {
+      const seat = (m + rel) % 4;
+      const active = inGame() && S.turn === seat;
+      ctx.beginPath(); ctx.arc(cx + pos[rel][0], cy + pos[rel][1], active ? 15 : 12, 0, Math.PI * 2);
+      ctx.fillStyle = active ? '#eab308' : 'rgba(255,255,255,0.10)'; ctx.fill();
+      ctx.fillStyle = active ? '#422006' : '#d6e5dc';
+      ctx.font = 'bold 14px ' + SERIF; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(SEAT_NAME[seat], cx + pos[rel][0], cy + pos[rel][1] + 1);
+      if (S.seats.length && seat === S.dealer) {
+        ctx.fillStyle = '#f87171'; ctx.font = 'bold 10px ' + SERIF;
+        ctx.fillText('庄', cx + pos[rel][0] + 14, cy + pos[rel][1] - 12);
+      }
+    }
+    ctx.fillStyle = '#fde68a'; ctx.font = 'bold 20px ' + SERIF; ctx.textAlign = 'center';
+    ctx.fillText(String(S.wall), cx, cy - 8);
+    ctx.fillStyle = '#a8c7b5'; ctx.font = '11px ' + SERIF;
+    ctx.fillText('剩余牌', cx, cy + 10);
+    if (inGame()) {
+      const key = S.phase + ':' + S.turn + ':' + S.discards.length + ':' + S.wall;
+      if (key !== turnSeenKey) { turnSeenKey = key; turnSeenAt = Date.now(); }
+      const sec = Math.floor((Date.now() - turnSeenAt) / 1000);
+      ctx.fillStyle = sec >= 15 ? '#fca5a5' : '#d6e5dc'; ctx.font = '11px ' + SERIF;
+      ctx.fillText(SEAT_NAME[S.turn] + '家思考 ' + sec + 's', cx, cy + 26);
+    }
+    ctx.restore();
+  }
   function drawSeat(s, rel) {
     const Z = {
-      0: { lx: 30, ly: 678, lw: 330, mx: 30, my: 640, mmax: 690, mw: 22, mh: 28, mstep: 25, mrow: 32, back: false },
-      2: { lx: 250, ly: 14, lw: 330, mx: 250, my: 44, mmax: 710, mw: 20, mh: 26, mstep: 23, mrow: 30, back: true },
-      1: { lx: 740, ly: 178, lw: 200, mx: 740, my: 212, mmax: 940, mw: 20, mh: 26, mstep: 23, mrow: 30, back: false },
-      3: { lx: 20, ly: 178, lw: 200, mx: 20, my: 212, mmax: 220, mw: 20, mh: 26, mstep: 23, mrow: 30, back: false },
+      0: { lx: 30, ly: 668, lw: 340, mx: 30, my: 632, mmax: 690, mw: 22, mh: 28, mstep: 25, mrow: 32 },
+      2: { lx: 310, ly: 12, lw: 340, mx: 310, my: 86, mmax: 650, mw: 20, mh: 26, mstep: 23, mrow: 30 },
+      1: { lx: 742, ly: 150, lw: 200, mx: 742, my: 196, mmax: 942, mw: 20, mh: 26, mstep: 23, mrow: 30 },
+      3: { lx: 18, ly: 150, lw: 200, mx: 18, my: 196, mmax: 218, mw: 20, mh: 26, mstep: 23, mrow: 30 },
     }[rel];
     const ids = seatIdsNow();
     const mem = roomMembers.find((x) => x.id === ids[s]);
-    const nm = mem ? mem.name : '';
+    const nm = mem ? mem.name : '等待入座';
     const active = inGame() && S.turn === s;
-    roundRect(Z.lx, Z.ly, Z.lw, 22, 6);
-    ctx.fillStyle = active ? 'rgba(234,179,8,0.2)' : 'rgba(0,0,0,0.3)';
+    const pulse = active ? 0.65 + 0.35 * Math.sin(Date.now() / 220) : 0;
+    ctx.save();
+    if (active) { ctx.shadowColor = 'rgba(234,179,8,' + pulse + ')'; ctx.shadowBlur = 16; }
+    roundRect(Z.lx, Z.ly, Z.lw, 38, 10);
+    ctx.fillStyle = active ? 'rgba(234,179,8,0.22)' : 'rgba(0,0,0,0.34)';
     ctx.fill();
-    ctx.strokeStyle = active ? '#eab308' : 'rgba(255,255,255,0.12)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = active ? '#eab308' : 'rgba(255,255,255,0.13)';
+    ctx.lineWidth = active ? 2 : 1;
     ctx.stroke();
-    ctx.font = 'bold 13px ' + SERIF;
-    ctx.textBaseline = 'middle';
+    ctx.restore();
+    // 头像：昵称首字圆牌；庄家红徽、方位徽
+    ctx.beginPath(); ctx.arc(Z.lx + 20, Z.ly + 19, 14, 0, Math.PI * 2);
+    ctx.fillStyle = ['#b45309', '#15803d', '#1d4ed8', '#7e22ce'][s]; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 14px ' + SERIF;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText((nm || '?').slice(0, 1), Z.lx + 20, Z.ly + 20);
     ctx.textAlign = 'left';
-    ctx.fillStyle = active ? '#fde68a' : '#d6d3d1';
-    ctx.fillText(SEAT_NAME[s] + '家' + (S.seats.length && s === S.dealer ? '·庄' : '') + (rel === 0 ? '（你）' : '') + ' ' + nm, Z.lx + 8, Z.ly + 11);
+    ctx.font = 'bold 13px ' + SERIF;
+    ctx.fillStyle = active ? '#fde68a' : '#e7e5e4';
+    const title = SEAT_NAME[s] + '家' + (rel === 0 ? '（你）' : '') + ' ' + nm;
+    ctx.fillText(title.slice(0, 16), Z.lx + 40, Z.ly + 13);
+    ctx.font = '11px ' + SERIF; ctx.fillStyle = '#a8c7b5';
+    ctx.fillText(S.counts[s] + ' 张手牌' + (active ? ' · 行动中' : ''), Z.lx + 40, Z.ly + 28);
     ctx.textAlign = 'right';
-    ctx.font = '12px ' + SERIF;
-    ctx.fillStyle = '#a8a29e';
-    ctx.fillText(S.counts[s] + ' 张 · ' + (S.scores[s] > 0 ? '+' : '') + S.scores[s] + ' 分', Z.lx + Z.lw - 8, Z.ly + 11);
-    drawMeldBlock(S.melds[s], Z.mx, Z.my, Z.mmax, Z.mw, Z.mh, Z.mstep, Z.mrow);
-    if (Z.back) {
-      const n = Math.min(S.counts[s], 14);
-      for (let i = 0; i < n; i++) drawBack(250 + i * 18, 80, 16, 22);
+    ctx.font = 'bold 14px ' + SERIF;
+    ctx.fillStyle = S.scores[s] > 0 ? '#4ade80' : S.scores[s] < 0 ? '#f87171' : '#d6d3d1';
+    ctx.fillText((S.scores[s] > 0 ? '+' : '') + S.scores[s] + ' 分', Z.lx + Z.lw - 8, Z.ly + 19);
+    if (S.seats.length && s === S.dealer) {
+      ctx.beginPath(); ctx.arc(Z.lx + Z.lw - 52, Z.ly + 10, 9, 0, Math.PI * 2);
+      ctx.fillStyle = '#dc2626'; ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 10px ' + SERIF; ctx.textAlign = 'center';
+      ctx.fillText('庄', Z.lx + Z.lw - 52, Z.ly + 11);
     }
+    drawMeldBlock(S.melds[s], Z.mx, Z.my, Z.mmax, Z.mw, Z.mh, Z.mstep, Z.mrow);
+    // 他家手牌背面：上家横排、左右竖排，像真实牌桌
+    const n = Math.min(S.counts[s], 14);
+    if (rel === 2) for (let i = 0; i < n; i++) drawBack(330 + i * 22, 54, 19, 26);
+    if (rel === 1) for (let i = 0; i < n; i++) drawBack(916, 300 + i * 20, 26, 18);
+    if (rel === 3) for (let i = 0; i < n; i++) drawBack(18, 300 + i * 20, 26, 18);
   }
   function drawPool() {
     ctx.fillStyle = '#a8c7b5';
-    ctx.font = '14px ' + SERIF;
+    ctx.font = '13px ' + SERIF;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('弃牌池（' + S.discards.length + ' 张）', POOL.x, POOL.y - 14);
+    ctx.fillText('弃牌河（' + S.discards.length + ' 张）', POOL.x, POOL.y - 14);
+    const ownerColor = ['#f59e0b', '#4ade80', '#60a5fa', '#c084fc'];
+    const rows = Math.max(1, Math.ceil(S.discards.length / POOL.cols));
+    const fit = Math.min(1, 205 / (rows * POOL.stepY));
+    const pw = POOL.w * fit, ph = POOL.h * fit, psx = POOL.stepX * fit, psy = POOL.stepY * fit;
+    const px = W / 2 - (POOL.cols * psx) / 2;
     S.discards.forEach((t, i) => {
       const col = i % POOL.cols, row = Math.floor(i / POOL.cols);
-      Tiles.draw(ctx, t, POOL.x + col * POOL.stepX, POOL.y + row * POOL.stepY, POOL.w, POOL.h);
+      const x = px + col * psx, y = POOL.y + row * psy;
+      Tiles.draw(ctx, t, x, y, pw, ph);
+      const owner = S.discardOwners[i];
+      if (Number.isInteger(owner)) {
+        ctx.beginPath(); ctx.arc(x + pw - 3, y + 3, 5, 0, Math.PI * 2);
+        ctx.fillStyle = ownerColor[owner]; ctx.fill();
+        ctx.fillStyle = '#111827'; ctx.font = 'bold 7px ' + SERIF; ctx.textAlign = 'center';
+        ctx.fillText(SEAT_NAME[owner], x + pw - 3, y + 4);
+        ctx.textAlign = 'left';
+      }
     });
     if (S.discards.length) {
       const i = S.discards.length - 1;
       const col = i % POOL.cols, row = Math.floor(i / POOL.cols);
-      const x = POOL.x + col * POOL.stepX, y = POOL.y + row * POOL.stepY;
+      const x = px + col * psx, y = POOL.y + row * psy;
+      const bounce = Math.abs(Math.sin(Date.now() / 260)) * 6;
       ctx.save();
-      ctx.shadowColor = 'rgba(234,179,8,0.9)';
-      ctx.shadowBlur = 10;
-      ctx.strokeStyle = '#eab308';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x - 2, y - 2, POOL.w + 4, POOL.h + 4);
+      ctx.shadowColor = 'rgba(234,179,8,0.95)';
+      ctx.shadowBlur = 12;
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x - 3, y - 3, pw + 6, ph + 6);
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(x + pw / 2 - 8, y - 18 - bounce);
+      ctx.lineTo(x + pw / 2 + 8, y - 18 - bounce);
+      ctx.lineTo(x + pw / 2, y - 7 - bounce);
+      ctx.closePath(); ctx.fill();
       ctx.restore();
+    }
+    // 吃碰杠胡倒计时条（6 秒）
+    if (S.claim && !S.claim.resolved) {
+      const key = S.claim.discarder + ':' + S.claim.tile.s + S.claim.tile.v + ':' + S.discards.length;
+      if (key !== claimSeenKey) { claimSeenKey = key; claimSeenAt = Date.now(); }
+      const left = Math.max(0, CLAIM_MS - (Date.now() - claimSeenAt));
+      const ratio = left / CLAIM_MS;
+      roundRect(POOL.x, POOL.y - 34, 220, 8, 4);
+      ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
+      roundRect(POOL.x, POOL.y - 34, 220 * ratio, 8, 4);
+      ctx.fillStyle = ratio < 0.3 ? '#f87171' : '#facc15'; ctx.fill();
+      ctx.fillStyle = '#fde68a'; ctx.font = 'bold 12px ' + SERIF;
+      ctx.fillText('声明倒计时 ' + (left / 1000).toFixed(1) + 's', POOL.x + 228, POOL.y - 30);
     }
   }
   function drawReveal() {
-    if (!S.reveal) return;
-    ctx.fillStyle = '#fde68a';
-    ctx.font = 'bold 13px ' + SERIF;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('亮牌：' + SEAT_NAME[S.reveal.seat] + '家' + (S.reveal.fan ? ' · ' + fanText(S.reveal.fan) : ''), POOL.x, 622);
-    S.reveal.tiles.forEach((t, i) => Tiles.draw(ctx, t, POOL.x + i * 30, 632, 26, 36));
+    if (S.phase !== 'finished' || !S.settlement) return;
+    const st = S.settlement;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
+    roundRect(150, 118, 660, 470, 18);
+    ctx.fillStyle = 'rgba(12,38,26,0.97)'; ctx.fill();
+    ctx.strokeStyle = '#eab308'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fde68a'; ctx.font = 'bold 34px ' + SERIF;
+    const title = st.winner === null ? '流局' : SEAT_NAME[st.winner] + '家 ' + ((S.reveal && S.reveal.how) || '胡牌');
+    ctx.fillText(title, W / 2, 158);
+    ctx.font = '14px ' + SERIF; ctx.fillStyle = '#a8c7b5';
+    ctx.fillText(st.winner === null ? '牌墙摸完，本局不计分' : (S.reveal ? fanText(S.reveal.fan) : ''), W / 2, 190);
+    if (S.reveal) {
+      const tiles = S.reveal.tiles.slice().sort(cmpTile);
+      const tw = 38, step = 42, x0 = W / 2 - (tiles.length * step - 4) / 2;
+      tiles.forEach((t, i) => Tiles.draw(ctx, t, x0 + i * step, 214, tw, 54));
+      let mx = W / 2 - 150;
+      (S.reveal.melds || []).forEach((md) => {
+        (md.tiles || [null, null, null, null]).forEach((t) => {
+          if (t) Tiles.draw(ctx, t, mx, 282, 30, 42); else drawBack(mx, 282, 30, 42);
+          mx += 34;
+        });
+        mx += 10;
+      });
+      if ((S.reveal.melds || []).length) {
+        ctx.fillStyle = '#a8c7b5'; ctx.font = '12px ' + SERIF;
+        ctx.fillText('副露', W / 2, 338);
+      }
+      // 番型明细
+      ctx.font = '14px ' + SERIF;
+      S.reveal.fan.items.forEach((it, i) => {
+        ctx.fillStyle = '#d6e5dc';
+        ctx.fillText(it.name + '  +' + it.fan + ' 番', W / 2, 362 + i * 22);
+      });
+    }
+    // 四家结算行
+    const rows = settlementRows(st, S.scores);
+    const y0 = 452;
+    rows.forEach((r, i) => {
+      const x = 205 + i * 140;
+      roundRect(x, y0, 128, 72, 10);
+      ctx.fillStyle = r.seat === st.winner ? 'rgba(234,179,8,0.25)' : 'rgba(255,255,255,0.06)'; ctx.fill();
+      ctx.strokeStyle = r.seat === st.winner ? '#eab308' : 'rgba(255,255,255,0.15)'; ctx.stroke();
+      ctx.fillStyle = '#e7e5e4'; ctx.font = 'bold 14px ' + SERIF;
+      ctx.fillText(SEAT_NAME[r.seat] + '家' + (r.seat === mine() ? '（你）' : ''), x + 64, y0 + 16);
+      ctx.font = 'bold 18px ' + SERIF;
+      ctx.fillStyle = r.delta > 0 ? '#4ade80' : r.delta < 0 ? '#f87171' : '#a8a29e';
+      ctx.fillText((r.delta > 0 ? '+' : '') + r.delta, x + 64, y0 + 40);
+      ctx.font = '12px ' + SERIF; ctx.fillStyle = '#a8c7b5';
+      ctx.fillText('总分 ' + (r.score > 0 ? '+' : '') + r.score, x + 64, y0 + 60);
+    });
+    ctx.fillStyle = '#fde68a'; ctx.font = '13px ' + SERIF;
+    ctx.fillText(S.nextDealer === S.dealer ? SEAT_NAME[S.dealer] + '家连庄（连庄 ' + S.nextStreak + '）' : '下局' + SEAT_NAME[S.nextDealer] + '家坐庄', W / 2, 556);
+    ctx.restore();
+  }
+  function drawBanner() {
+    if (!actionBanner) return;
+    const age = Date.now() - actionBanner.at;
+    if (age > 1300) { actionBanner = null; return; }
+    const k = age / 1300;
+    ctx.save();
+    ctx.globalAlpha = k < 0.15 ? k / 0.15 : 1 - Math.max(0, (k - 0.65) / 0.35);
+    const scale = 0.7 + Math.min(1, k / 0.25) * 0.45;
+    ctx.translate(W / 2, 300); ctx.scale(scale, scale);
+    ctx.font = 'bold 76px ' + SERIF; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.shadowColor = actionBanner.color; ctx.shadowBlur = 28;
+    ctx.lineWidth = 8; ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+    ctx.strokeText(actionBanner.text, 0, 0);
+    ctx.fillStyle = actionBanner.color;
+    ctx.fillText(actionBanner.text, 0, 0);
+    ctx.restore();
   }
   function handXAt(i, n) {
     return HAND.x + i * HAND.step + (S.hasFresh && i === n - 1 ? HAND.gap : 0);
   }
   function drawHand() {
     const n = S.hand.length;
-    S.hand.forEach((t, i) => Tiles.draw(ctx, t, handXAt(i, n), HAND.y - (i === hoverIdx && S.phase === 'discarding' && S.turn === mine() ? 10 : 0), HAND.w, HAND.h));
-    if (S.phase === 'discarding' && S.turn === mine()) {
+    const myTurn = S.phase === 'discarding' && S.turn === mine() && !S.claim;
+    S.hand.forEach((t, i) => {
+      const lift = i === selectedIdx && myTurn ? 20 : i === hoverIdx && myTurn ? 10 : 0;
+      const x = handXAt(i, n), y = HAND.y - lift;
+      Tiles.draw(ctx, t, x, y, HAND.w, HAND.h);
+      if (i === selectedIdx && myTurn) {
+        ctx.save(); ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3;
+        ctx.shadowColor = 'rgba(250,204,21,0.9)'; ctx.shadowBlur = 12;
+        ctx.strokeRect(x - 2, y - 2, HAND.w + 4, HAND.h + 4); ctx.restore();
+      }
+      if (S.hasFresh && i === n - 1) {
+        ctx.fillStyle = '#facc15'; ctx.font = 'bold 10px ' + SERIF;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('摸', x + HAND.w / 2, y - 8);
+      }
+    });
+    if (myTurn) {
       ctx.fillStyle = '#fde68a';
       ctx.font = 'bold 13px ' + SERIF;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText('点一张手牌打出', 380, 689);
+      ctx.fillText(selectedIdx >= 0 ? '再点一次 / 双击 / 上拖打出' : '点选一张手牌', 560, 689);
     }
   }
   function drawLock() {
@@ -875,16 +1088,16 @@
   }
 
   // ---------- 操作按钮 ----------
-  function mkBtn(container, text, fn) {
+  function mkBtn(container, text, fn, cls) {
     const b = document.createElement('button');
-    b.className = 'mj-btn';
+    b.className = 'mj-btn' + (cls ? ' ' + cls : '');
     b.textContent = text;
     b.addEventListener('click', fn);
     container.append(b);
   }
   function mkChiBtn(container, tile, use, fn) {
     const b = document.createElement('button');
-    b.className = 'mj-btn mj-chi';
+    b.className = 'mj-btn mj-chi mj-act-chi';
     b.title = '吃 ' + Tiles.label(tile);
     const lab = document.createElement('span');
     lab.textContent = '【吃】';
@@ -900,15 +1113,15 @@
     const c = S.claim;
     if (!locked() && c && !c.resolved && c.pending && c.pending.includes(mine()) && !c.decisions[mine()]) {
       const o = c.opts[mine()];
-      if (o.acts.includes('hu')) mkBtn(claimBox, '【胡】', () => decide('hu'));
-      if (o.acts.includes('gang')) mkBtn(claimBox, '【杠】', () => decide('gang'));
-      if (o.acts.includes('peng')) mkBtn(claimBox, '【碰】', () => decide('peng'));
+      if (o.acts.includes('hu')) mkBtn(claimBox, '【胡】', () => decide('hu'), 'mj-act-hu');
+      if (o.acts.includes('gang')) mkBtn(claimBox, '【杠】', () => decide('gang'), 'mj-act-gang');
+      if (o.acts.includes('peng')) mkBtn(claimBox, '【碰】', () => decide('peng'), 'mj-act-peng');
       if (o.acts.includes('chi')) o.chis.forEach((u) => mkChiBtn(claimBox, c.tile, u, () => decide('chi', u)));
-      mkBtn(claimBox, '【过】', () => decide('pass'));
+      mkBtn(claimBox, '【过】', () => decide('pass'), 'mj-act-pass');
     }
     if (!locked() && S.phase === 'discarding' && S.turn === mine() && !S.claim) {
       const m = mine();
-      if (isWinTiles(S.hand, S.melds[m].length)) mkBtn(selfBox, '【自摸】', zimo);
+      if (isWinTiles(S.hand, S.melds[m].length)) mkBtn(selfBox, '【自摸】', zimo, 'mj-act-hu');
       const seen = new Set();
       S.hand.forEach((t) => {
         const k = t.s + t.v;
@@ -931,8 +1144,10 @@
     drawTable();
     const m = Math.max(0, mine());
     for (let rel = 0; rel < 4; rel++) drawSeat((m + rel) % 4, rel);
+    drawCenter();
     drawPool();
     drawReveal();
+    drawBanner();
     drawHand();
     if (locked()) drawLock();
     $('phase').textContent = '阶段：' + PHASE_TEXT[S.phase]
@@ -990,19 +1205,61 @@
     }
     if (idx !== hoverIdx) { hoverIdx = idx; render(); }
   });
-  canvas.addEventListener('click', (ev) => {
-    if (locked()) return;
+  function handIdxAt(ev) {
     const rect = canvas.getBoundingClientRect();
     const x = (ev.clientX - rect.left) * (canvas.width / rect.width);
     const y = (ev.clientY - rect.top) * (canvas.height / rect.height);
-    if (S.phase !== 'discarding' || S.turn !== mine() || S.claim) return;
-    if (y < HAND.y || y > HAND.y + HAND.h) return;
+    if (y < HAND.y - 24 || y > HAND.y + HAND.h) return -1;
     const n = S.hand.length;
     for (let i = n - 1; i >= 0; i--) {
       const left = handXAt(i, n);
-      if (x >= left && x <= left + HAND.w) { discardAt(i); return; }
+      if (x >= left && x <= left + HAND.w) return i;
     }
+    return -1;
+  }
+  function canDiscardNow() {
+    return !locked() && S.phase === 'discarding' && S.turn === mine() && !S.claim;
+  }
+  canvas.addEventListener('click', (ev) => {
+    if (!canDiscardNow()) return;
+    const idx = handIdxAt(ev);
+    if (idx < 0) { selectedIdx = -1; render(); return; }
+    if (idx === selectedIdx) { selectedIdx = -1; discardAt(idx); return; }
+    selectedIdx = idx;
+    beep(700, 0.05);
+    render();
   });
+  canvas.addEventListener('dblclick', (ev) => {
+    if (!canDiscardNow()) return;
+    const idx = handIdxAt(ev);
+    if (idx >= 0) { selectedIdx = -1; discardAt(idx); }
+  });
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (!canDiscardNow()) return;
+    const idx = handIdxAt(ev);
+    if (idx >= 0) dragStart = { idx, y: ev.clientY };
+  });
+  canvas.addEventListener('pointerup', (ev) => {
+    if (!dragStart) return;
+    const d = dragStart; dragStart = null;
+    if (canDiscardNow() && d.y - ev.clientY > 42) { selectedIdx = -1; discardAt(d.idx); }
+  });
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('keydown', (ev) => {
+      if (!canDiscardNow()) return;
+      if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+        const n = S.hand.length;
+        selectedIdx = selectedIdx < 0 ? 0 : (selectedIdx + (ev.key === 'ArrowRight' ? 1 : n - 1)) % n;
+        render();
+      } else if ((ev.key === 'Enter' || ev.key === ' ') && selectedIdx >= 0) {
+        const idx = selectedIdx; selectedIdx = -1; discardAt(idx);
+      }
+    });
+  }
+  // 动画/倒计时刷新：仅牌局进行中重绘（横幅、脉冲、倒计时、思考秒数）
+  if (typeof setInterval !== 'undefined') {
+    setInterval(() => { if (inGame() || actionBanner) render(); }, 250);
+  }
 
   $('start').addEventListener('click', startGame);
 
@@ -1027,6 +1284,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       isWinTiles, waitsFor, scoreWin, claimDecisionOk, optsFor, hostValidate, hostProcess, handle, finishRound, fresh,
+      seatRelative, settlementRows,
       getState: () => S, setState: (s) => { S = s; },
       getDealerHands: () => dealerHands, setDealerHands: (h) => { dealerHands = h; },
       setMe: (id, members) => { meId = id; roomMembers = members || []; },

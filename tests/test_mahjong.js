@@ -334,4 +334,13 @@ check('听牌提示 waitsFor', () => {
     T('pin', 7), T('pin', 8), T('pin', 9), ...rep('sou', 1, 3), T('dragon', 1)];
   assert.strictEqual(JSON.stringify(M.waitsFor(hand, 0)), JSON.stringify([T('dragon', 1)]));
 });
+check('UI辅助：相对座位（下右上左）与结算行', () => {
+  assert.strictEqual(M.seatRelative(0, 0), 0);
+  assert.strictEqual(M.seatRelative(1, 0), 1);
+  assert.strictEqual(M.seatRelative(0, 1), 3);
+  assert.strictEqual(M.seatRelative(3, 1), 2);
+  const rows = M.settlementRows({ deltas: [-4, 4, 0, 0] }, [6, 14, 0, 0]);
+  assert.strictEqual(JSON.stringify(rows[1]), JSON.stringify({ seat: 1, delta: 4, score: 14 }));
+  assert.strictEqual(M.settlementRows(null, [0,0,0,0]).length, 0);
+});
 console.log('\n' + passed + ' tests passed');
