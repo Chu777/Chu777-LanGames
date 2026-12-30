@@ -5,7 +5,7 @@
 <style>
   body { background: radial-gradient(ellipse at 50% 30%, #17503a 0%, #113824 55%, #0f2d1d 100%); min-height: 100vh; }
   header { background: rgba(15, 45, 29, 0.6); border-bottom-color: rgba(255, 255, 255, 0.08); }
-  canvas#board {
+  canvas#board { max-width: 100%; height: auto; touch-action: none; -webkit-tap-highlight-color: transparent;
     background: #113824; border-color: rgba(255, 255, 255, 0.1);
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5), inset 0 0 60px rgba(0, 0, 0, 0.35);
   }
@@ -35,17 +35,36 @@
   .mj-act-pass { opacity: .75; font-size: 14px; padding: 8px 14px; }
   #start { margin-top: 8px; padding: 8px 14px; border-radius: 8px; border: 1px solid #eab308; background: rgba(234,179,8,0.2); color: #fde68a; cursor: pointer; }
   #start[hidden] { display: none; }
+  .mj-toggles { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; color: #d6e5dc; margin: 8px 0; }
+  .mj-toggles label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; padding: 6px 10px; border: 1px solid rgba(255,255,255,.18); border-radius: 999px; background: rgba(0,0,0,.25); }
+  .mj-toggles input { width: 17px; height: 17px; accent-color: #eab308; }
+  #stats { font-size: 12px; color: #a8c7b5; line-height: 1.6; }
+  #conn-banner { position: fixed; left: 50%; top: 54px; transform: translateX(-50%); z-index: 50; background: rgba(153,27,27,.95); color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.5); max-width: 92vw; text-align: center; }
+  #conn-banner[hidden] { display: none; }
+  @media (max-width: 760px) {
+    .wrap { flex-direction: column; }
+    canvas#board { width: 100%; }
+    aside { width: auto; }
+    .mj-btn { padding: 14px 22px; font-size: 19px; min-height: 52px; }
+    .mj-act-pass { padding: 12px 18px; font-size: 16px; }
+  }
 </style></head>
 <body>
 <header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>未开局</span></header>
+<div id='conn-banner' hidden></div>
 <div class='wrap'>
   <canvas id='board' width='960' height='800'></canvas>
   <aside>
     <div id='phase' class='muted'></div>
     <div id='msg'></div>
-    <div id='seatinfo'></div><div id='waits'></div>
+    <div id='seatinfo'></div><div id='waits'></div><div id='stats'></div>
+    <div class='mj-toggles'>
+      <label><input type='checkbox' id='sound-toggle' checked>音效</label>
+      <label><input type='checkbox' id='autopass-toggle'>自动过</label>
+      <label><input type='checkbox' id='trustee-toggle'>托管</label>
+    </div>
     <button id='start' type='button' hidden>开局发牌</button>
-    <div class='hint'>满 4 人房主开局。点选手牌上抬，再点一次/双击/向上拖打出（方向键选牌、回车出牌）；他人打牌时 6 秒内可【吃】【碰】【杠】【胡】【过】。支持七对、十三幺、抢杠胡，听牌自动提示；胡牌弹出番型与四家结算面板。</div>
+    <div class='hint'>满 4 人房主开局。点选手牌上抬，再点一次/双击/向上拖打出（方向键选牌、回车出牌）；他人打牌时 6 秒内可【吃】【碰】【杠】【胡】【过】。支持七对、十三幺、抢杠胡，听牌/危险牌（危/安）自动提示，打哪张听牌也会标；自动过（有胡不自动过）、托管、音效开关在上方；胡牌弹出番型与四家结算面板，战绩本地累计。</div>
     <div id='claim-actions'></div>
     <div id='self-actions'></div>
     <div class='legend-title'>牌型</div>
