@@ -1,12 +1,12 @@
 /* 四人麻将（联机）：满 4 人入座才可开局，座位按房间成员顺序。房主（座位 0）权威：持有牌墙与四家影子手牌，所有动作（弃牌/吃碰杠胡/自摸/暗杠/加杠）先私发房主，房主核对轮次与真实手牌后才广播确认事件，各端只应用确认事件。吃碰杠胡按 胡 > 碰/杠 > 吃 裁定；加杠先开抢杠胡窗口，无人抢才补牌。胡牌含标准 3n+2、七对、十三幺（后两者须门清）。局末按番结算分数，庄家轮换/连庄。手牌自动理牌：万、条、筒、字，按点数升序，新摸的牌放最右侧。
- * MJ-03 开房选项：房主可选令数（1 令=四家各坐庄一轮共 4 个庄次，2 令=两圈；连庄不计庄次，庄次打满整场结束）与玩法（广东默认/四川），开局后锁定，配置经 relay 同步四家、重连可向房主索取。四川：108 张无字牌、定缺（留缺门不能胡）、不能吃、刮风下雨杠分即时记账单独累计（直杠放杠者付 2、弯杠未胡者各付 1、暗杠未胡者各付 2，已胡者不参与）、血战到底（胡家退出继续打，三家胡或摸完流局统一结算）。 */
+ * MJ-03 开房选项：房主可选令数（1 令=四家各坐庄一轮共 4 个庄次，2 令=两圈；连庄不计庄次，庄次打满整场结束）与玩法（广东默认/四川），开局后锁定，配置经 relay 同步四家、重连可向房主索取。四川：108 张无字牌、定缺（留缺门不能胡）、不能吃、刮风下雨杠分即时记账单独累计（直杠放杠者付 2、弯杠未胡者各付 1、暗杠未胡者各付 2，已胡者不参与）、血战到底（胡家退出继续打，三家胡或摸完流局统一结算）。MJ-04 换三张：四川发牌后、定缺前，房主掷骰定方向（1-2 下家/3-4 对家/5-6 上家）广播，每家选 3 张同门锁定，超时房主按最少花色自动补选，四家齐了原子交换、理牌后进定缺。 */
 (function () {
   'use strict';
   const W = 960, H = 800;
   const SUIT_ORDER = { man: 0, sou: 1, pin: 2, wind: 3, dragon: 4 };
   const SUIT_BASE = { man: 0, sou: 9, pin: 18, wind: 27, dragon: 31 };
   const SEAT_NAME = ['东', '南', '西', '北'];
-  const PHASE_TEXT = { waiting: '等待开局', dingque: '定缺中', drawing: '摸牌中', discarding: '出牌中', claiming: '等待吃碰杠胡', finished: '本局结束' };
+  const PHASE_TEXT = { waiting: '等待开局', huan3: '换三张', dingque: '定缺中', drawing: '摸牌中', discarding: '出牌中', claiming: '等待吃碰杠胡', finished: '本局结束' };
   const SUIT_NAME = { man: '万', sou: '条', pin: '筒' };
   const SERIF = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
   // MJ-02: 固定逻辑尺寸 960x800 等比缩放（CSS 保持宽高比）；移动端手牌放大（64x92，桌面 40x58）。
@@ -19,7 +19,13 @@
     try { return typeof matchMedia !== 'undefined' && matchMedia('(max-width: 760px)').matches; } catch (e) { return false; }
   }
   let HAND = handLayout(isMobileLayout());
-  const POOL = { x: 250, y: 398, cols: 10, stepX: 46, stepY: 62, w: 40, h: 56 };
+  // MJ-04总包: 弃牌放各自桌前（按相对座位分区，不再放中间牌堆）
+  const DISCARD_ZONE = {
+    0: { x: 330, y: 468, cols: 9, stepX: 34, stepY: 46, w: 31, h: 43 },
+    1: { x: 752, y: 268, cols: 4, stepX: 34, stepY: 46, w: 31, h: 43 },
+    2: { x: 330, y: 168, cols: 9, stepX: 34, stepY: 46, w: 31, h: 43 },
+    3: { x: 72, y: 268, cols: 4, stepX: 34, stepY: 46, w: 31, h: 43 },
+  };
   const canvas = document.getElementById('board');
   const ctx = canvas.getContext('2d');
   const bus = GameBus.fromLocation('mahjong');
@@ -29,7 +35,9 @@
   let meId = null;
   let dealerWall = null;  // 只有房主（座位 0）客户端持有牌墙
   let dealerHands = null; // 只有房主持有四家影子手牌，用于权威校验（庄家可轮换，房主不变）
-  let pendingAgangTile = null; // 自己暗杠请求发出后、确认事件回来前暂存牌面（确认事件不带牌面）
+  let pendingAgangTile = null;
+  let dealerSwap = null; // 只有房主持有四家已锁定的换三张牌面，四家齐了才原子交换（确认事件不带牌面）
+  let swapSel = [];      // 本端换三张已点选的手牌下标（最多 3 张同门） // 自己暗杠请求发出后、确认事件回来前暂存牌面（确认事件不带牌面）
   let inDraw = false;
   let drawReqPending = false;
   let msg = '';
@@ -39,25 +47,21 @@
   let claimSeenAt = 0, claimSeenKey = ''; // 本端看到声明窗口的时刻，用于倒计时条
   let turnSeenAt = Date.now(), turnSeenKey = '';
   let actionBanner = null;    // {text,color,at} 吃/碰/杠/胡大字反馈
-  let audioCtx = null;
   let flyTiles = [];          // 飞牌动画 {tile,fx,fy,tx,ty,w,h,at,dur} 纯本端
   let meldAnim = {};          // seat -> 副露滑入时刻
-  let autoKey = '', autoTimer = null;
   let statsCountedKey = '';
   const store = {
     get(k, d) { try { const v = typeof localStorage !== 'undefined' && localStorage.getItem('mj-' + k); return v === null || v === false ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { if (typeof localStorage !== 'undefined') localStorage.setItem('mj-' + k, JSON.stringify(v)); } catch (e) {} },
   };
-  let soundOn = store.get('sound', true);
-  let autoPass = store.get('autopass', false);
-  let trustee = store.get('trustee', false);
   let stats = store.get('stats', { rounds: 0, wins: 0, zimo: 0, ron: 0, dealtIn: 0, draws: 0, fanTotal: 0, bestFan: 0 });
   let S = fresh();
   let claimTimer = null, claimTimerFor = null;  // 吃碰杠胡响应窗口超时（房主端计时）
+  let swapTimer = null; // MJ-04 换三张超时（房主端计时，超时自动补选）
   let drawTimer = null, drawRetries = 0;        // 摸牌请求 1 秒重试
-  const CLAIM_MS = 15000, DRAW_MS = 1000, DRAW_RETRY_MAX = 3; // MJ-02 追加项：响应窗口 15 秒
+  const CLAIM_MS = 15000, DRAW_MS = 1000, DRAW_RETRY_MAX = 3, SWAP_MS = 30000; // MJ-04: 换三张 30 秒，超时房主自动补选 // MJ-02 追加项：响应窗口 15 秒
   // MJ-02: 单输入路径守卫——同一动作（出牌/声明/自摸杠）在短窗口内只处理一次，
-  // 防双击、拖拽后 click、键盘连按、按钮连点、托管定时器重复触发同一动作。
+  // 防双击、拖拽后 click、键盘连按、按钮连点重复触发同一动作。
   function makeInputGuard(windowMs) {
     let key = '', at = 0;
     return {
@@ -78,6 +82,19 @@
       variant: c && c.variant === 'sichuan' ? 'sichuan' : 'guangdong',
     };
   }
+  // MJ-04 换三张方向：骰子 1-2 顺时针下家（偏移 1）、3-4 对家（偏移 2）、5-6 逆时针上家（偏移 3）。
+  function swapDirForDice(dice) { return dice <= 2 ? 1 : dice <= 4 ? 2 : 3; }
+  const SWAP_DIR_TEXT = { 1: '顺时针换给下家', 2: '换给对家', 3: '逆时针换给上家' };
+  // MJ-04 超时自动选：够 3 张的花色里选张数最少的一门（同数按万条筒），取该门最小 3 张。
+  function pickSwapTiles(hand) {
+    let best = null, bestN = Infinity;
+    ['man', 'sou', 'pin'].forEach((su) => {
+      const n = (hand || []).filter((t) => t.s === su).length;
+      if (n >= 3 && n < bestN) { bestN = n; best = su; }
+    });
+    if (!best) return [];
+    return (hand || []).filter((t) => t.s === best).sort(cmpTile).slice(0, 3).map((t) => ({ s: t.s, v: t.v }));
+  }
   function fresh() {
     return {
       phase: 'waiting', seats: [], turn: 0, counts: [0, 0, 0, 0], melds: [[], [], [], []],
@@ -87,13 +104,15 @@
       config: normalizeConfig(null), configLocked: false,
       dealerTurnsDone: 0, matchOver: false,
       missing: [null, null, null, null], huSeats: [], wins: [],
+      swap: null, // MJ-04 换三张：{dice, dir, deadline, done:[bool×4]}，dir 为交换偏移（1 下家/2 对家/3 上家）
       gangScores: [0, 0, 0, 0], handDeltas: [0, 0, 0, 0],
     };
   }
   const isSichuan = () => S.config && S.config.variant === 'sichuan';
-  // 只有房主（座位 0）能改配置，且仅在未开局或整场打满后；开局后锁定。
-  function canChangeConfig(seat) {
-    return seat === 0 && (S.phase === 'waiting' || (S.phase === 'finished' && S.matchOver));
+  // MJ-04总包: 玩法/令数在创建房间时定死，房间里不能改（canChangeConfig 恒 false）。
+  function canChangeConfig(seat) { return false; }
+  function applyRoomOptions(room) {
+    if (room && room.options) { S.config = normalizeConfig(room.options); S.configLocked = true; }
   }
   function resetRound(text) {
     const keepConfig = S.config;
@@ -101,33 +120,20 @@
     S.config = normalizeConfig(keepConfig);
     dealerWall = null;
     dealerHands = null;
+    dealerSwap = null;
+    swapSel = [];
+    stopSwapTimer();
     pendingAgangTile = null;
     drawReqPending = false;
     stopClaimTimer();
     stopDrawTimer();
     drawRetries = 0;
     msg = text;
-    selectedIdx = -1; dragStart = null; actionBanner = null; claimSeenKey = ''; flyTiles = []; meldAnim = {}; autoKey=''; statsCountedKey='';
+    selectedIdx = -1; dragStart = null; actionBanner = null; claimSeenKey = ''; flyTiles = []; meldAnim = {}; statsCountedKey='';
   }
   // ---------- 视听反馈（纯本端，不进牌局状态） ----------
-  function beep(freq, dur, type) {
-    if (!soundOn) return;
-    try {
-      const AC = typeof AudioContext !== 'undefined' ? AudioContext : (typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null);
-      if (!AC) return;
-      if (!audioCtx) audioCtx = new AC();
-      if (audioCtx.state === 'suspended') audioCtx.resume();
-      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-      o.type = type || 'sine'; o.frequency.value = freq;
-      g.gain.setValueAtTime(0.12, audioCtx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + (dur || 0.12));
-      o.connect(g); g.connect(audioCtx.destination);
-      o.start(); o.stop(audioCtx.currentTime + (dur || 0.12));
-    } catch (e) { /* 无音频环境静默 */ }
-  }
   function showAction(text, color, freq) {
     actionBanner = { text, color: color || '#fde68a', at: Date.now() };
-    beep(freq || 660, text === '胡' || text === '自摸' ? 0.45 : 0.14, text === '胡' ? 'triangle' : 'sine');
   }
   function seatRelative(seat, mySeat) { return (seat - mySeat + 4) % 4; } // 0下 1右 2上 3左
   function settlementRows(st, scores) {
@@ -147,12 +153,10 @@
     const rel = seatRelative(seat, Math.max(0, mine()));
     return [{ x: 460, y: HAND.y - 16 }, { x: 850, y: 380 }, { x: 460, y: 60 }, { x: 60, y: 380 }][rel];
   }
-  function poolSlot(i) {
-    const rows = Math.max(1, Math.ceil((i + 1) / POOL.cols));
-    const fit = Math.min(1, 205 / (rows * POOL.stepY));
-    const psx = POOL.stepX * fit, psy = POOL.stepY * fit;
-    const px = W / 2 - (POOL.cols * psx) / 2;
-    return { x: px + (i % POOL.cols) * psx, y: POOL.y + Math.floor(i / POOL.cols) * psy, w: POOL.w * fit, h: POOL.h * fit };
+  // 某座位第 idx 张弃牌在其桌前分区的位置（rel 为相对本端座位）
+  function discardSlot(rel, idx) {
+    const z = DISCARD_ZONE[rel] || DISCARD_ZONE[0];
+    return { x: z.x + (idx % z.cols) * z.stepX, y: z.y + Math.floor(idx / z.cols) * z.stepY, w: z.w, h: z.h };
   }
   // 危险牌启发式（本端提示，非裁定）：0 安全 1 低 2 中 3 高。现物/已见3张安全，字牌边张低，中张生牌高。
   function dangerLevel(tile, visible) {
@@ -177,20 +181,6 @@
       if (w.length) out.push({ tile: t, waits: w });
     });
     return out;
-  }
-  // 托管选牌：优先打能听牌且危险低的，否则危险最低、同级打新摸/边张
-  function pickAutoDiscard(hand, meldCount, visibleFn) {
-    if (!hand.length) return -1;
-    const vf = visibleFn || ((t) => visibleCount(t, false));
-    const tenpai = new Set(tenpaiDiscards(hand, meldCount).map((x) => x.tile.s + x.tile.v));
-    let best = 0, bestScore = Infinity;
-    hand.forEach((t, i) => {
-      let sc = dangerLevel(t, vf(t)) * 10;
-      if (tenpai.has(t.s + t.v)) sc -= 25;
-      if (i === hand.length - 1) sc -= 1;
-      if (sc < bestScore) { bestScore = sc; best = i; }
-    });
-    return best;
   }
   function applyStats(st0, settlement, mySeat, how) {
     const st = Object.assign({ rounds: 0, wins: 0, zimo: 0, ron: 0, dealtIn: 0, draws: 0, fanTotal: 0, bestFan: 0 }, st0);
@@ -576,7 +566,16 @@
     claimTimer = null;
     claimTimerFor = null;
   }
+  function stopSwapTimer() { clearTimeout(swapTimer); swapTimer = null; }
   function syncTimers() {
+    // MJ-04 换三张超时只由房主裁定：截止时刻随 start 事件下发，超时为未锁定者自动补选。
+    if (S.phase === 'huan3' && S.swap && dealerHands) {
+      if (!swapTimer) {
+        const delay = S.swap.deadline ? Math.max(0, S.swap.deadline - Date.now()) : SWAP_MS;
+        swapTimer = setTimeout(onSwapTimeout, delay);
+        if (swapTimer && swapTimer.unref) swapTimer.unref(); // Node 单测不被定时器挂住
+      }
+    } else stopSwapTimer();
     const c = S.claim;
     // 声明超时只由房主裁定（注入过牌并广播），避免各端各自超时导致状态分叉。
     if (!c || c.resolved || !dealerHands) { stopClaimTimer(); return; }
@@ -596,6 +595,13 @@
     const pending = c.pending || [0, 1, 2, 3].filter((s) => s !== c.discarder && c.opts[s] && c.opts[s].acts.length > 0);
     // 房主为未决定者注入过牌并广播确认事件，各端据此一致裁定，不卡死。
     pending.filter((s) => !c.decisions[s]).forEach((s) => hostProcess({ kind: 'decide', seat: s, act: 'pass' }, s));
+  }
+  function onSwapTimeout() {
+    swapTimer = null;
+    if (S.phase !== 'huan3' || !S.swap || !dealerHands) return;
+    [0, 1, 2, 3].filter((seat) => !S.swap.done[seat]).forEach((seat) => {
+      hostProcess({ kind: 'swap3', seat, tiles: pickSwapTiles(dealerHands[seat]), auto: true }, seat);
+    });
   }
   function stopDrawTimer() {
     clearTimeout(drawTimer);
@@ -633,6 +639,24 @@
         setMsg('开房选项：' + S.config.ling + '令 · ' + (isSichuan() ? '四川麻将' : '广东麻将'));
         break;
       }
+      case 'swap3': {
+        // MJ-04 换三张确认事件只带座位不带牌面；四家齐了房主另发 swap_done。
+        if (!isSichuan() || S.phase !== 'huan3' || !S.swap) break;
+        if (!Number.isInteger(e.seat) || e.seat < 0 || e.seat > 3 || S.swap.done[e.seat]) break;
+        S.swap.done[e.seat] = true;
+        if (e.seat === mine()) swapSel = [];
+        setMsg(SEAT_NAME[e.seat] + '家已锁定换三张（' + S.swap.done.filter(Boolean).length + '/4）'
+          + (e.auto ? '（超时自动选）' : ''));
+        break;
+      }
+      case 'swap_done': {
+        if (!isSichuan() || S.phase !== 'huan3') break;
+        S.swap = null;
+        swapSel = [];
+        S.phase = 'dingque';
+        setMsg('换三张完成（' + (SWAP_DIR_TEXT[e.dir] || '') + '），请定缺');
+        break;
+      }
       case 'dingque': {
         if (!isSichuan() || S.phase !== 'dingque') break;
         if (!Number.isInteger(e.seat) || e.seat < 0 || e.seat > 3) break;
@@ -662,14 +686,19 @@
         S.dealerTurnsDone = Number.isInteger(e.dealerTurnsDone) ? e.dealerTurnsDone : 0;
         if (Array.isArray(e.scores) && e.scores.length === 4) S.scores = e.scores.slice();
         S.turn = S.dealer;
-        S.phase = isSichuan() ? 'dingque' : 'drawing';
+        if (isSichuan()) {
+          const dice = Number.isInteger(e.swapDice) && e.swapDice >= 1 && e.swapDice <= 6 ? e.swapDice : 1;
+          S.swap = { dice, dir: swapDirForDice(dice), deadline: e.swapDeadline || null, done: [false, false, false, false] };
+          swapSel = [];
+          S.phase = 'huan3';
+        } else S.phase = 'drawing';
         S.counts = [13, 13, 13, 13];
         S.wall = e.left;
         drawReqPending = false;
         pendingAgangTile = null;
         setMsg('开局：' + S.config.ling + '令 · ' + (isSichuan() ? '四川' : '广东') + '，'
           + SEAT_NAME[S.dealer] + '家坐庄' + (S.streak ? '（连庄 ' + S.streak + '）' : '')
-          + (isSichuan() ? '，先定缺' : '，先摸牌'));
+          + (isSichuan() ? '，掷骰 ' + S.swap.dice + ' 点，' + SWAP_DIR_TEXT[S.swap.dir] + '，先换三张' : '，先摸牌'));
         break;
       }
       case 'hand': {
@@ -712,13 +741,12 @@
         if (S.phase !== 'discarding' || S.turn !== e.seat || !validTile(e.tile) || S.counts[e.seat] <= 0) break;
         const tile = { s: e.tile.s, v: e.tile.v };
         S.counts[e.seat]--;
-        const slot = poolSlot(S.discards.length);
+        const slot = discardSlot(seatRelative(e.seat, Math.max(0, mine())), S.discardOwners.filter((o) => o === e.seat).length);
         const anch = seatAnchor(e.seat);
         fly(tile, anch.x, anch.y, slot.x, slot.y, slot.w, slot.h);
         S.discards.push(tile);
         S.discardOwners.push(e.seat);
         selectedIdx = -1;
-        beep(520, 0.07);
         if (e.seat === mine()) { removeN(S.hand, tile, 1); S.hasFresh = false; sortHand(); }
         S.phase = 'claiming';
         S.claim = { kind: 'discard', discarder: e.seat, tile, opts: e.opts || {}, decisions: {}, pending: null, resolved: false, deadline: e.claimDeadline || null, claimMs: e.claimMs || CLAIM_MS };
@@ -904,6 +932,18 @@
   function hostValidate(e) {
     if (!dealerHands || !e || !Number.isInteger(e.seat) || e.seat < 0 || e.seat > 3) return null;
     const seat = e.seat, shadow = dealerHands[seat];
+    if (e.kind === 'swap3') {
+      if (!isSichuan() || S.phase !== 'huan3' || !S.swap || S.swap.done[seat]) return null;
+      const tiles = e.tiles;
+      if (!Array.isArray(tiles) || tiles.length !== 3 || !tiles.every(validTile)) return null;
+      if (!SUIT_NAME[tiles[0].s] || !tiles.every((t) => t.s === tiles[0].s)) return null; // 必须 3 张同门（万条筒）
+      const need = {};
+      tiles.forEach((t) => { const k = t.s + t.v; need[k] = (need[k] || 0) + 1; });
+      if (!tiles.every((t) => countOf(shadow, t) >= need[t.s + t.v])) return null;
+      if (!dealerSwap) dealerSwap = [null, null, null, null];
+      dealerSwap[seat] = tiles.map((t) => ({ s: t.s, v: t.v }));
+      return { kind: 'swap3', seat, auto: !!e.auto };
+    }
     if (e.kind === 'dingque') {
       if (!isSichuan() || S.phase !== 'dingque' || !SUIT_NAME[e.suit] || S.missing[seat]) return null;
       return { kind: 'dingque', seat, suit: e.suit };
@@ -980,7 +1020,29 @@
     const local = confirmed.kind === 'agang' && confirmed.seat === mine()
       ? Object.assign({}, confirmed, { tile: { s: e.tile.s, v: e.tile.v } }) : confirmed;
     apply(local);
+    if (confirmed.kind === 'swap3' && S.phase === 'huan3' && S.swap && S.swap.done.every(Boolean)) doSwapExchange();
     return true;
+  }
+  // MJ-04 原子交换：四家锁定齐了房主一次性按方向轮换影子手牌，私发各家新牌后广播 swap_done 进定缺。
+  function doSwapExchange() {
+    if (!dealerHands || !dealerSwap || dealerSwap.some((x) => !x) || !S.swap) return;
+    const dir = S.swap.dir;
+    const outgoing = dealerSwap.map((tiles) => tiles.map((t) => ({ s: t.s, v: t.v })));
+    for (let seat = 0; seat < 4; seat++) outgoing[seat].forEach((t) => removeN(dealerHands[seat], t, 1));
+    for (let seat = 0; seat < 4; seat++) {
+      const to = (seat + dir) % 4;
+      outgoing[seat].forEach((t) => dealerHands[to].push({ s: t.s, v: t.v }));
+    }
+    dealerSwap = null;
+    stopSwapTimer();
+    S.seats.forEach((id, i) => {
+      const tiles = dealerHands[i].map((t) => ({ s: t.s, v: t.v }));
+      if (id === meId) apply({ kind: 'hand', tiles });
+      else bus.raw({ type: 'relay', to: id, data: { kind: 'hand', tiles } });
+    });
+    const ev = { kind: 'swap_done', dir };
+    send(ev);
+    apply(ev);
   }
   // 动作发送：房主本地校验，其余私发房主等待确认事件（不再本地乐观应用）。
   function sendAction(ev) {
@@ -1027,6 +1089,7 @@
 
   // 房主改开房选项：仅未开局/整场打满后，改完广播四家同步；非房主或锁定后忽略。
   function changeConfig(patch) {
+    return false; // 创建房间时定死，房间里不能改
     if (!isHost() || !canChangeConfig(0)) return false;
     const ev = { kind: 'config', fromSeat: 0, config: normalizeConfig(Object.assign({}, S.config, patch)) };
     send(ev);
@@ -1042,6 +1105,8 @@
     const prev = S.phase === 'finished' && !S.matchOver
       ? { dealer: S.nextDealer, streak: S.nextStreak, scores: S.scores.slice(), dealerTurnsDone: S.dealerTurnsDone }
       : { dealer: 0, streak: 0, scores: [0, 0, 0, 0], dealerTurnsDone: 0 };
+    const swapDice = S.config.variant === 'sichuan' ? 1 + Math.floor(Math.random() * 6) : null; // MJ-04 房主掷骰定换三张方向
+    dealerSwap = null;
     const wall = buildWall(S.config.variant);
     const hands = [0, 1, 2, 3].map(() => wall.splice(0, 13));
     dealerWall = wall;
@@ -1054,6 +1119,7 @@
     const ev = {
       kind: 'start', seats: ids, left: wall.length, dealer: prev.dealer, streak: prev.streak,
       scores: prev.scores, config: normalizeConfig(S.config), dealerTurnsDone: prev.dealerTurnsDone,
+      swapDice, swapDeadline: swapDice ? Date.now() + SWAP_MS : null,
     };
     send(ev);
     apply(ev);
@@ -1078,10 +1144,17 @@
     if (!inputGuard.claim(['self', 'zimo', mine(), S.turn, S.wall, S.hand.length].join(':'))) return;
     sendAction({ kind: 'zimo', seat: mine() });
   }
+  function confirmSwap3() {
+    if (S.phase !== 'huan3' || !S.swap || S.swap.done[mine()] || swapSel.length !== 3) return;
+    const tiles = swapSel.map((i) => S.hand[i]).filter(Boolean);
+    if (tiles.length !== 3 || !tiles.every((t) => t.s === tiles[0].s)) return;
+    if (!inputGuard.claim(['swap3', mine()].join(':'))) return;
+    sendAction({ kind: 'swap3', seat: mine(), tiles: tiles.map((t) => ({ s: t.s, v: t.v })) });
+  }
   function dingque(suit) {
     sendAction({ kind: 'dingque', seat: mine(), suit });
   }
-  // 托管定缺：选手里张数最少的一门（同数按万条筒顺序）。
+  // 定缺自动选（超时/一键）：选手里张数最少的一门（同数按万条筒顺序）。
   function pickMissingSuit(hand) {
     let best = 'man', bestN = Infinity;
     ['man', 'sou', 'pin'].forEach((su) => {
@@ -1093,7 +1166,7 @@
   function discardAt(idx) {
     const t = S.hand[idx];
     if (!t || S.phase !== 'discarding' || S.turn !== mine() || S.claim) return;
-    // MJ-02: 所有出牌入口（点选再点/上拖/键盘/托管）汇到此处，同一回合同一张牌只打出一次。
+    // MJ-02: 所有出牌入口（点选再点/上拖/键盘）汇到此处，同一回合同一张牌只打出一次。
     if (!inputGuard.claim(['discard', mine(), S.turn, S.wall, S.discards.length, S.hand.length, t.s + t.v].join(':'))) return;
     sendAction({ kind: 'discard', seat: mine(), tile: { s: t.s, v: t.v } });
   }
@@ -1243,45 +1316,28 @@
     if (rel === 3) for (let i = 0; i < n; i++) drawBack(18, 300 + i * 20, 26, 18);
   }
   function drawPool() {
-    ctx.fillStyle = '#a8c7b5';
-    ctx.font = '13px ' + SERIF;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('弃牌河（' + S.discards.length + ' 张）', POOL.x, POOL.y - 14);
-    const ownerColor = ['#f59e0b', '#4ade80', '#60a5fa', '#c084fc'];
-    const rows = Math.max(1, Math.ceil(S.discards.length / POOL.cols));
-    const fit = Math.min(1, 205 / (rows * POOL.stepY));
-    const pw = POOL.w * fit, ph = POOL.h * fit, psx = POOL.stepX * fit, psy = POOL.stepY * fit;
-    const px = W / 2 - (POOL.cols * psx) / 2;
+    // MJ-04总包: 每家弃牌放各自桌前分区，按打出顺序排列；最后一张高亮。
+    const perSeat = [0, 0, 0, 0];
+    let lastSlot = null;
     S.discards.forEach((t, i) => {
-      const col = i % POOL.cols, row = Math.floor(i / POOL.cols);
-      const x = px + col * psx, y = POOL.y + row * psy;
-      Tiles.draw(ctx, t, x, y, pw, ph);
-      const owner = S.discardOwners[i];
-      if (Number.isInteger(owner)) {
-        ctx.beginPath(); ctx.arc(x + pw - 3, y + 3, 5, 0, Math.PI * 2);
-        ctx.fillStyle = ownerColor[owner]; ctx.fill();
-        ctx.fillStyle = '#111827'; ctx.font = 'bold 7px ' + SERIF; ctx.textAlign = 'center';
-        ctx.fillText(SEAT_NAME[owner], x + pw - 3, y + 4);
-        ctx.textAlign = 'left';
-      }
+      const owner = Number.isInteger(S.discardOwners[i]) ? S.discardOwners[i] : 0;
+      const slot = discardSlot(seatRelative(owner, Math.max(0, mine())), perSeat[owner]++);
+      Tiles.draw(ctx, t, slot.x, slot.y, slot.w, slot.h);
+      if (i === S.discards.length - 1) lastSlot = slot;
     });
-    if (S.discards.length) {
-      const i = S.discards.length - 1;
-      const col = i % POOL.cols, row = Math.floor(i / POOL.cols);
-      const x = px + col * psx, y = POOL.y + row * psy;
+    if (lastSlot) {
       const bounce = Math.abs(Math.sin(Date.now() / 260)) * 6;
       ctx.save();
       ctx.shadowColor = 'rgba(234,179,8,0.95)';
       ctx.shadowBlur = 12;
       ctx.strokeStyle = '#facc15';
       ctx.lineWidth = 3;
-      ctx.strokeRect(x - 3, y - 3, pw + 6, ph + 6);
+      ctx.strokeRect(lastSlot.x - 3, lastSlot.y - 3, lastSlot.w + 6, lastSlot.h + 6);
       ctx.fillStyle = '#facc15';
       ctx.beginPath();
-      ctx.moveTo(x + pw / 2 - 8, y - 18 - bounce);
-      ctx.lineTo(x + pw / 2 + 8, y - 18 - bounce);
-      ctx.lineTo(x + pw / 2, y - 7 - bounce);
+      ctx.moveTo(lastSlot.x + lastSlot.w / 2 - 8, lastSlot.y - 18 - bounce);
+      ctx.lineTo(lastSlot.x + lastSlot.w / 2 + 8, lastSlot.y - 18 - bounce);
+      ctx.lineTo(lastSlot.x + lastSlot.w / 2, lastSlot.y - 7 - bounce);
       ctx.closePath(); ctx.fill();
       ctx.restore();
     }
@@ -1294,12 +1350,13 @@
         ? Math.max(0, Math.min(total, S.claim.deadline - Date.now()))
         : Math.max(0, total - (Date.now() - claimSeenAt));
       const ratio = left / total;
-      roundRect(POOL.x, POOL.y - 34, 220, 8, 4);
+      roundRect(250, 364, 220, 8, 4);
       ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
-      roundRect(POOL.x, POOL.y - 34, 220 * ratio, 8, 4);
+      roundRect(250, 364, 220 * ratio, 8, 4);
       ctx.fillStyle = ratio < 0.3 ? '#f87171' : '#facc15'; ctx.fill();
       ctx.fillStyle = '#fde68a'; ctx.font = 'bold 12px ' + SERIF;
-      ctx.fillText('声明倒计时 ' + (left / 1000).toFixed(1) + 's', POOL.x + 228, POOL.y - 30);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText('声明倒计时 ' + (left / 1000).toFixed(1) + 's', 478, 368);
     }
   }
   function drawReveal() {
@@ -1388,7 +1445,7 @@
     const n = S.hand.length;
     const myTurn = S.phase === 'discarding' && S.turn === mine() && !S.claim;
     S.hand.forEach((t, i) => {
-      const lift = i === selectedIdx && myTurn ? HAND.lift : i === hoverIdx && myTurn ? HAND.lift / 2 : 0;
+      const lift = (i === selectedIdx && myTurn) || (S.phase === 'huan3' && swapSel.includes(i)) ? HAND.lift : i === hoverIdx && myTurn ? HAND.lift / 2 : 0;
       const x = handXAt(i, n), y = HAND.y - lift;
       Tiles.draw(ctx, t, x, y, HAND.w, HAND.h);
       if (i === selectedIdx && myTurn) {
@@ -1460,33 +1517,6 @@
     b.addEventListener('click', () => { if (b.disabled) return; b.disabled = true; fn(); });
     container.append(b);
   }
-  // 自动过 / 托管：纯本端代点（有胡不自动过；托管自摸优先、否则打最安全牌）
-  function scheduleAuto() {
-    if (typeof setTimeout === 'undefined' || locked() || mine() < 0) return;
-    const c = S.claim;
-    let key = '', fn = null, delay = 700;
-    if (trustee && S.phase === 'dingque' && !S.missing[mine()]) {
-      key = 'dingque:' + mine();
-      fn = () => dingque(pickMissingSuit(S.hand));
-    } else
-    if (c && !c.resolved && c.pending && c.pending.includes(mine()) && !c.decisions[mine()]) {
-      const acts = c.opts[mine()].acts;
-      if ((autoPass || trustee) && !acts.includes('hu')) { key = 'pass:' + c.discarder + c.tile.s + c.tile.v + S.discards.length; fn = () => decide('pass'); }
-      else if (trustee && acts.includes('hu')) { key = 'hu:' + S.discards.length; fn = () => decide('hu'); }
-    } else if (trustee && S.phase === 'discarding' && S.turn === mine() && !S.claim) {
-      key = 'discard:' + S.wall + ':' + S.hand.length + ':' + S.discards.length;
-      fn = () => {
-        if (canHuTiles(mine(), S.hand)) { zimo(); return; }
-        const idx = pickAutoDiscard(S.hand, S.melds[mine()].length);
-        if (idx >= 0) discardAt(idx);
-      };
-      delay = 900;
-    }
-    if (!fn || key === autoKey) return;
-    autoKey = key;
-    clearTimeout(autoTimer);
-    autoTimer = setTimeout(() => { autoKey = ''; fn(); }, delay);
-  }
   let buttonsSig = null;
   // 按钮状态签名：只由决定按钮集合的状态组成。签名不变时不重建 DOM，
   // 避免动画循环每帧重建按钮（入场动画重播、点击目标被换掉）。
@@ -1498,6 +1528,7 @@
       parts.push('claim', c.discarder, c.tile.s + c.tile.v, S.discards.length,
         o.acts.join(','), (o.chis || []).map((u) => u.map((t) => t.s + t.v).join('+')).join(';'));
     }
+    if (S.phase === 'huan3' && m >= 0) parts.push('swap', S.swap ? S.swap.done.join('') : '', swapSel.join(','));
     if (S.phase === 'discarding' && S.turn === m && !c && m >= 0) {
       parts.push('self', S.hand.map((t) => t.s + t.v).join(','),
         S.melds[m].map((x) => x.type + ':' + (x.tiles || []).map((t) => t.s + t.v).join('+')).join(';'));
@@ -1519,6 +1550,14 @@
       if (o.acts.includes('peng')) mkBtn(claimBox, '【碰】', () => decide('peng'), 'mj-act-peng');
       if (o.acts.includes('chi')) o.chis.forEach((u) => mkChiBtn(claimBox, c.tile, u, () => decide('chi', u)));
       mkBtn(claimBox, '【过】', () => decide('pass'), 'mj-act-pass');
+    }
+    if (!locked() && S.phase === 'huan3' && S.swap && mine() >= 0 && !S.swap.done[mine()]) {
+      mkBtn(selfBox, '确认换三张（' + swapSel.length + '/3）', confirmSwap3);
+      mkBtn(selfBox, '一键选最少花色', () => {
+        const used = new Set();
+        swapSel = pickSwapTiles(S.hand).map((t) => { const i = S.hand.findIndex((h, j) => h.s === t.s && h.v === t.v && !used.has(j)); used.add(i); return i; });
+        render();
+      });
     }
     if (!locked() && S.phase === 'dingque' && mine() >= 0 && !S.missing[mine()]) {
       ['man', 'sou', 'pin'].forEach((su) => {
@@ -1545,11 +1584,8 @@
     }
     $('start').hidden = !canStart();
     $('start').textContent = S.phase === 'finished' ? (S.matchOver ? '新一场' : '下一局') : '开局发牌';
-    // 开房选项 UI：房主未锁定可改，非房主只读、开局后锁定；值始终以同步配置为准。
-    const lingEl = $('ling-select'), variantEl = $('variant-select');
-    const editable = isHost() && canChangeConfig(0);
-    if (lingEl) { lingEl.value = String(S.config.ling); lingEl.disabled = !editable; }
-    if (variantEl) { variantEl.value = S.config.variant; variantEl.disabled = !editable; }
+    const optEl = $('room-options');
+    if (optEl) optEl.textContent = '本房：' + S.config.ling + '令 · ' + (isSichuan() ? '四川麻将' : '广东麻将') + '（创建房间时定死）';
   }
 
   function render() {
@@ -1566,7 +1602,7 @@
     $('phase').textContent = '阶段：' + PHASE_TEXT[S.phase]
       + ' · ' + S.config.ling + '令' + (isSichuan() ? '四川' : '广东')
       + (S.seats.length ? ' · 庄次 ' + Math.min(S.dealerTurnsDone + (S.matchOver ? 0 : 1), S.config.ling * 4) + '/' + (S.config.ling * 4) : '')
-      + (inGame() && S.phase !== 'dingque' ? ' · 轮到' + SEAT_NAME[S.turn] + '家' : '')
+      + (inGame() && S.phase !== 'dingque' && S.phase !== 'huan3' ? ' · 轮到' + SEAT_NAME[S.turn] + '家' : '')
       + (S.seats.length ? ' · 庄家' + SEAT_NAME[S.dealer] + '家' + (S.streak ? '（连庄 ' + S.streak + '）' : '') : '')
       + ' · 牌墙剩余 ' + S.wall + ' 张'
       + (S.matchOver ? ' · 整场结束' : '');
@@ -1587,7 +1623,6 @@
     }
     const stEl = $('stats');
     if (stEl) stEl.textContent = '战绩 ' + stats.rounds + '局 胜' + stats.wins + '（自摸' + stats.zimo + '/荣和' + stats.ron + '） 放铳' + stats.dealtIn + ' 流局' + stats.draws + ' 最高' + stats.bestFan + '番';
-    scheduleAuto();
     $('seatinfo').textContent = '入座 ' + roomMembers.length + '/4：' + roomMembers.map((x, i) => SEAT_NAME[i] + ' ' + x.name
       + (isSichuan() && S.missing[i] && S.phase !== 'dingque' ? '（缺' + SUIT_NAME[S.missing[i]] + '）' : '')
       + (S.huSeats.includes(i) ? '（已胡）' : '')).join('  ');
@@ -1605,8 +1640,8 @@
 
   // ---------- 网络消息 ----------
   // 动作请求只进房主校验；确认事件只认房主（座位 0）广播。非房主直接广播的动作一律忽略。
-  const ACTION_KINDS = ['discard', 'decide', 'zimo', 'agang', 'jgang', 'dingque'];
-  const CONFIRMED_KINDS = ['discard', 'decide', 'zimo', 'agang', 'jgang_claim', 'dingque'];
+  const ACTION_KINDS = ['discard', 'decide', 'zimo', 'agang', 'jgang', 'dingque', 'swap3'];
+  const CONFIRMED_KINDS = ['discard', 'decide', 'zimo', 'agang', 'jgang_claim', 'dingque', 'swap3', 'swap_done'];
   function handleRelay(m) {
     const d = m.data || {};
     const from = m.from && m.from.id;
@@ -1664,6 +1699,16 @@
   // MJ-02: 画布只走 pointer 一条输入路径（不再叠加 click/dblclick，避免同一次点按被处理两次）；
   // 点选上抬、再点同一张打出、上拖打出都在 pointerup 里判定，最终汇入 discardAt 守卫。
   canvas.addEventListener('pointerdown', (ev) => {
+    if (S.phase === 'huan3' && S.swap && mine() >= 0 && !S.swap.done[mine()] && !locked()) {
+      const idx = handIdxAt(ev);
+      if (idx >= 0) {
+        if (swapSel.includes(idx)) swapSel = swapSel.filter((i) => i !== idx);
+        else if (swapSel.length < 3 && (swapSel.length === 0 || S.hand[idx].s === S.hand[swapSel[0]].s)) swapSel.push(idx);
+        else if (swapSel.length > 0 && S.hand[idx].s !== S.hand[swapSel[0]].s) swapSel = [idx]; // 换门重选
+        render();
+      }
+      return;
+    }
     if (!canDiscardNow()) return;
     const idx = handIdxAt(ev);
     dragStart = { idx, y: ev.clientY };
@@ -1677,7 +1722,6 @@
     if (idx < 0) { selectedIdx = -1; render(); return; }
     if (idx === selectedIdx) { selectedIdx = -1; discardAt(idx); return; }
     selectedIdx = idx;
-    beep(700, 0.05);
     render();
   });
   canvas.addEventListener('pointercancel', () => { dragStart = null; });
@@ -1707,20 +1751,6 @@
     addEventListener('resize', () => { HAND = handLayout(isMobileLayout()); render(); });
   }
   $('start').addEventListener('click', startGame);
-  [['ling-select', (v) => changeConfig({ ling: Number(v) })],
-   ['variant-select', (v) => changeConfig({ variant: v })]].forEach(([id, set]) => {
-    const el = $(id);
-    if (!el || !el.addEventListener) return;
-    el.addEventListener('change', () => { if (!set(el.value)) render(); });
-  });
-  [['sound-toggle', () => soundOn, (v) => { soundOn = v; store.set('sound', v); }],
-   ['autopass-toggle', () => autoPass, (v) => { autoPass = v; store.set('autopass', v); render(); }],
-   ['trustee-toggle', () => trustee, (v) => { trustee = v; store.set('trustee', v); autoKey = ''; render(); }]].forEach(([id, get, set]) => {
-    const el = $(id);
-    if (!el || !el.addEventListener) return;
-    el.checked = !!get();
-    el.addEventListener('change', () => set(!!el.checked));
-  });
 
   function requestConfig() {
     const hostId = roomMembers[0] && roomMembers[0].id;
@@ -1728,11 +1758,13 @@
   }
   bus.on('room_joined', (m) => {
     meId = m.you;
+    applyRoomOptions(m.room);
     roomMembers = (m.room && m.room.members) || [];
     onMembersChanged();
     requestConfig();
   });
   bus.on('room_updated', (m) => {
+    applyRoomOptions(m.room);
     roomMembers = (m.room && m.room.members) || [];
     onMembersChanged();
   });
@@ -1759,11 +1791,13 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       isWinTiles, waitsFor, scoreWin, claimDecisionOk, optsFor, hostValidate, hostProcess, handle, finishRound, fresh,
-      seatRelative, settlementRows, animPos, dangerLevel, tenpaiDiscards, pickAutoDiscard, applyStats, CLAIM_MS, handLayout, makeInputGuard,
+      seatRelative, settlementRows, animPos, dangerLevel, tenpaiDiscards, applyStats, CLAIM_MS, handLayout, makeInputGuard,
       normalizeConfig, canChangeConfig, changeConfig, buildWall, hasMissingSuit, canHuTiles,
       gangDeltas, applyGangScore, recordBloodHu, finishBloodRound, nextActiveSeat, pickMissingSuit, handleRelay,
+      swapDirForDice, pickSwapTiles, SWAP_MS, doSwapExchange, onSwapTimeout, discardSlot, applyRoomOptions,
       getState: () => S, setState: (s) => { S = s; },
       getDealerHands: () => dealerHands, setDealerHands: (h) => { dealerHands = h; },
+      getDealerSwap: () => dealerSwap, setDealerSwap: (x) => { dealerSwap = x; },
       setMe: (id, members) => { meId = id; roomMembers = members || []; },
     };
   }

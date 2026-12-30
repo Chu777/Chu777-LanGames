@@ -361,11 +361,6 @@ check('打哪张听牌 tenpaiDiscards', () => {
   const td=M.tenpaiDiscards(hand,0);
   assert.ok(td.some(x=>x.tile.s==='wind'&&x.waits.some(t=>t.s==='dragon')));
 });
-check('托管选牌 pickAutoDiscard 打安全牌', () => {
-  const hand=[T('man',5),T('man',1),T('wind',2)];
-  const idx=M.pickAutoDiscard(hand,0,(t)=>t.s==='man'&&t.v===1?3:0);
-  assert.strictEqual(idx,1);
-});
 check('战绩 applyStats 胜/放铳/流局', () => {
   let st=M.applyStats(null,{winner:0,fan:4,payer:'all'},0,'自摸');
   assert.strictEqual(st.wins,1); assert.strictEqual(st.zimo,1); assert.strictEqual(st.bestFan,4);
@@ -382,25 +377,37 @@ check('MJ-03 配置默认广东1令，非法值归一化', () => {
   assert.strictEqual(JSON.stringify(M.normalizeConfig({ ling: 9, variant: 'x' })), JSON.stringify({ ling: 1, variant: 'guangdong' }));
 });
 
-check('MJ-03 只有房主能改配置，开局后锁定，同步配置四家一致', () => {
+check('MJ-04总包 玩法令数创建房间时定死，房间里不能改', () => {
   const S = M.fresh(); M.setState(S);
   M.setMe('a', ['a', 'b', 'c', 'd'].map((id) => ({ id, name: id })));
-  assert.strictEqual(M.canChangeConfig(0), true);
-  assert.strictEqual(M.canChangeConfig(1), false);
-  // 非房主广播的配置不生效；房主广播生效
-  M.handle({ kind: 'config', fromSeat: 1, config: { ling: 2, variant: 'sichuan' } });
-  assert.strictEqual(S.config.variant, 'guangdong');
-  M.handle({ kind: 'config', fromSeat: 0, config: { ling: 2, variant: 'sichuan' } });
-  assert.strictEqual(JSON.stringify(S.config), JSON.stringify({ ling: 2, variant: 'sichuan' }));
-  // 开局后锁定：普通改配置不生效，重连 sync 可拿到当前配置与锁定状态
-  S.phase = 'discarding'; S.configLocked = true;
   assert.strictEqual(M.canChangeConfig(0), false);
+  assert.strictEqual(M.canChangeConfig(1), false);
+  assert.strictEqual(M.changeConfig({ variant: 'sichuan' }), false);
+  // 房间 payload 带创建时定死的选项，四家一致只读
+  M.applyRoomOptions({ options: { ling: 2, variant: 'sichuan' } });
+  assert.strictEqual(JSON.stringify(S.config), JSON.stringify({ ling: 2, variant: 'sichuan' }));
+  assert.strictEqual(S.configLocked, true);
+  // 房主在房间里广播改配置不生效
   M.handle({ kind: 'config', fromSeat: 0, config: { ling: 1, variant: 'guangdong' } });
   assert.strictEqual(S.config.variant, 'sichuan');
+  // 重连 sync 仍可拿到定死配置
   const S2 = M.fresh(); M.setState(S2);
   M.handleRelay({ from: { id: 'a' }, data: { kind: 'config', fromSeat: 0, sync: true, locked: true, config: { ling: 2, variant: 'sichuan' } } });
   assert.strictEqual(JSON.stringify(S2.config), JSON.stringify({ ling: 2, variant: 'sichuan' }));
-  assert.strictEqual(S2.configLocked, true);
+});
+
+check('MJ-04总包 弃牌分区：四家桌前互不重叠、顺序排布', () => {
+  const zones = [0,1,2,3].map((rel) => M.discardSlot(rel, 0));
+  // 下/右/上/左分区起点不同
+  assert.ok(zones[0].y > 400 && zones[2].y < 250 && zones[1].x > 700 && zones[3].x < 150);
+  // 同家第10张换行（下家9列）
+  const s9 = M.discardSlot(0, 9);
+  assert.strictEqual(s9.x, zones[0].x); assert.ok(s9.y > zones[0].y);
+  // 左右家4列换行且不越界
+  const r = M.discardSlot(1, 26);
+  assert.ok(r.x + r.w <= 960 && r.y + r.h <= 800);
+  const l = M.discardSlot(3, 26);
+  assert.ok(l.x >= 0 && l.y + l.h <= 800);
 });
 
 check('MJ-03 令数轮庄：1令四庄次打满结束，连庄不计庄次', () => {
@@ -462,11 +469,14 @@ const WIN_NO_PIN = [
   T('sou', 7), T('sou', 8), T('sou', 9), ...rep('sou', 1, 3), ...rep('man', 2, 2),
 ];
 
-check('MJ-03 四川开局先定缺，四家选完才摸牌', () => {
+check('MJ-03 四川开局先换三张再定缺，四家选完才摸牌', () => {
   const S = M.fresh(); M.setState(S);
   M.setMe('a', ['a', 'b', 'c', 'd'].map((id) => ({ id, name: id })));
-  M.handle({ kind: 'start', seats: ['a', 'b', 'c', 'd'], left: 56, dealer: 0, streak: 0, scores: [0, 0, 0, 0], config: { ling: 2, variant: 'sichuan' }, dealerTurnsDone: 0 });
+  M.handle({ kind: 'start', seats: ['a', 'b', 'c', 'd'], left: 56, dealer: 0, streak: 0, scores: [0, 0, 0, 0], config: { ling: 2, variant: 'sichuan' }, dealerTurnsDone: 0, swapDice: 4 });
   const cur = M.getState();
+  assert.strictEqual(cur.phase, 'huan3'); // MJ-04 发牌后先换三张
+  assert.strictEqual(cur.swap.dir, 2);
+  M.handle({ kind: 'swap_done', dir: 2 });
   assert.strictEqual(cur.phase, 'dingque');
   assert.strictEqual(cur.configLocked, true);
   M.setDealerHands([[], [], [], []]);
@@ -598,6 +608,81 @@ check('MJ-03 血战摸完流局统一结算，庄家已胡连庄', () => {
   assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([12, -4, -4, -4]));
   assert.strictEqual(S.nextDealer, 0);
   assert.strictEqual(JSON.stringify(S.settlement.winners), JSON.stringify([0]));
+});
+
+// ---------- MJ-04 换三张 ----------
+check('MJ-04 掷骰方向映射：1-2下家 3-4对家 5-6上家', () => {
+  assert.strictEqual([1,2,3,4,5,6].map((d) => M.swapDirForDice(d)).join(','), '1,1,2,2,3,3');
+  // 四家收到同一 start 事件方向一致
+  const S = M.fresh(); M.setState(S);
+  M.setMe('a', ['a','b','c','d'].map((id) => ({ id, name: id })));
+  M.handle({ kind: 'start', seats: ['a','b','c','d'], left: 56, dealer: 0, config: { ling: 1, variant: 'sichuan' }, swapDice: 6, swapDeadline: 123 });
+  assert.strictEqual(M.getState().phase, 'huan3');
+  assert.strictEqual(M.getState().swap.dir, 3);
+  assert.strictEqual(M.getState().swap.deadline, 123);
+  // 广东开局不进换三张（回归）
+  M.handle({ kind: 'start', seats: ['a','b','c','d'], left: 84, dealer: 0, config: { ling: 1, variant: 'guangdong' } });
+  // start 只在 waiting/finished 生效，先重置
+  M.setState(M.fresh());
+  M.handle({ kind: 'start', seats: ['a','b','c','d'], left: 84, dealer: 0, config: { ling: 1, variant: 'guangdong' } });
+  assert.strictEqual(M.getState().phase, 'drawing');
+  assert.strictEqual(M.getState().swap, null);
+});
+
+function swapState(dir) {
+  const S = M.fresh();
+  S.config = { ling: 1, variant: 'sichuan' }; S.configLocked = true;
+  S.seats = ['a','b','c','d']; S.phase = 'huan3'; S.counts = [13,13,13,13];
+  S.swap = { dice: dir === 1 ? 1 : dir === 2 ? 3 : 5, dir, deadline: Date.now() + M.SWAP_MS, done: [false,false,false,false] };
+  M.setState(S);
+  M.setMe('a', S.seats.map((id) => ({ id, name: id })));
+  M.setDealerSwap(null);
+  return S;
+}
+const SWAP_HANDS = () => [
+  [T('man',1),T('man',2),T('man',3), ...rep('sou',5,3), ...rep('pin',6,3), ...rep('sou',7,2), ...rep('pin',8,2)],
+  [T('sou',1),T('sou',2),T('sou',3), ...rep('man',5,3), ...rep('pin',6,3), ...rep('man',7,2), ...rep('pin',8,2)],
+  [T('pin',1),T('pin',2),T('pin',3), ...rep('man',5,3), ...rep('sou',6,3), ...rep('man',7,2), ...rep('sou',8,2)],
+  [T('man',9),T('man',8),T('man',7), ...rep('sou',5,3), ...rep('pin',6,3), ...rep('sou',7,2), ...rep('pin',8,2)],
+];
+
+check('MJ-04 四家锁定后原子交换进定缺，张数不变、花色按方向轮换', () => {
+  const S = swapState(1); // 下家
+  M.setDealerHands(SWAP_HANDS());
+  M.hostProcess({ kind: 'swap3', seat: 0, tiles: [T('man',1),T('man',2),T('man',3)] }, 0);
+  assert.strictEqual(S.phase, 'huan3');
+  assert.strictEqual(JSON.stringify(S.swap.done), JSON.stringify([true,false,false,false]));
+  // 重复锁定/混门/没牌被拒
+  assert.strictEqual(M.hostValidate({ kind: 'swap3', seat: 0, tiles: [T('sou',5),T('sou',5),T('sou',5)] }), null);
+  assert.strictEqual(M.hostValidate({ kind: 'swap3', seat: 1, tiles: [T('sou',1),T('man',5),T('sou',3)] }), null);
+  assert.strictEqual(M.hostValidate({ kind: 'swap3', seat: 1, tiles: [T('pin',1),T('pin',2),T('pin',3)] }), null);
+  M.hostProcess({ kind: 'swap3', seat: 1, tiles: [T('sou',1),T('sou',2),T('sou',3)] }, 1);
+  M.hostProcess({ kind: 'swap3', seat: 2, tiles: [T('pin',1),T('pin',2),T('pin',3)] }, 2);
+  M.hostProcess({ kind: 'swap3', seat: 3, tiles: [T('man',9),T('man',8),T('man',7)] }, 3);
+  assert.strictEqual(S.phase, 'dingque');
+  const hands = M.getDealerHands();
+  hands.forEach((h) => assert.strictEqual(h.length, 13));
+  const has = (h, s, v) => h.some((t) => t.s === s && t.v === v);
+  assert.ok(has(hands[1], 'man', 1) && !has(hands[0], 'man', 1)); // 0 的万123 给了下家1
+  assert.ok(has(hands[2], 'sou', 1) && has(hands[3], 'pin', 1) && has(hands[0], 'man', 9)); // 轮换一圈
+});
+
+check('MJ-04 超时自动选：够3张的最少花色补足，未锁定者房主注入', () => {
+  // 最少花色只有2张时跳过，选够3张里最少的
+  const hand = [T('pin',1),T('pin',2), ...rep('sou',5,4), ...rep('man',6,7)];
+  const picked = M.pickSwapTiles(hand);
+  assert.strictEqual(picked.length, 3);
+  assert.ok(picked.every((t) => t.s === 'sou'));
+  const S = swapState(2); // 对家
+  M.setDealerHands(SWAP_HANDS());
+  M.hostProcess({ kind: 'swap3', seat: 0, tiles: [T('man',1),T('man',2),T('man',3)] }, 0);
+  M.onSwapTimeout(); // 其余三家超时自动选
+  assert.strictEqual(S.phase, 'dingque');
+  const hands = M.getDealerHands();
+  hands.forEach((h) => assert.strictEqual(h.length, 13));
+  // 对家交换：0 的万123 到 2 手里
+  assert.ok(hands[2].some((t) => t.s === 'man' && t.v === 1));
+  assert.ok(!hands[0].some((t) => t.s === 'man' && t.v === 1));
 });
 
 console.log('\n' + passed + ' tests passed');

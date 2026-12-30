@@ -27,6 +27,11 @@
     <p id='game-hint' class='hint'></p>
     <label class='field'><span>桌名</span><input id='room-name' maxlength='40' placeholder='可不填'></label>
     <label class='field'><span>人数上限</span><select id='max-players'></select></label>
+    <div id='mahjong-options' hidden>
+      <label class='field'><span>玩法</span><select id='mj-variant'><option value='guangdong'>广东麻将</option><option value='sichuan'>四川麻将</option></select></label>
+      <label class='field'><span>令数</span><select id='mj-ling'><option value='1'>1令（一圈）</option><option value='2'>2令（两圈）</option></select></label>
+      <p class='hint'>玩法和令数创建房间时定死，进房间后不能改。</p>
+    </div>
     <div class='actions'>
       <button type='button' id='cancel' class='btn'>取消</button>
       <button type='submit' class='btn btn-primary'>创建</button>

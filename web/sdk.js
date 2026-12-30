@@ -23,6 +23,7 @@
         game: game,
         name: q.get('name') || '',
         max_players: Number(q.get('max')) || undefined,
+        options: game === 'mahjong' ? { variant: q.get('variant') || 'guangdong', ling: Number(q.get('ling')) || 1 } : undefined,
       } : null;
       return new GameBus({ roomId: q.get('room'), create: create });
     }

@@ -193,6 +193,7 @@ def public_room(room):
         'min_players': GAME_MIN_PLAYERS[room['game']],
         'max_players': room['max_players'],
         'count': len(room['members']),
+        'options': room.get('options'),
         'host': room['host'],
         'created_at': room['created_at'],
     }
@@ -300,9 +301,18 @@ async def dispatch(conn, msg):
         max_players = max(low, min(high, requested))
         await leave_current_room(conn)
         name = str(msg.get('name') or '').strip()[:40] or ('%s table' % conn.name)
+        # MJ-04总包: 麻将玩法/令数创建房间时定死，存房间上同步四家，之后不可改。
+        options = None
+        if game == 'mahjong':
+            raw = msg.get('options') if isinstance(msg.get('options'), dict) else {}
+            options = {
+                'variant': 'sichuan' if raw.get('variant') == 'sichuan' else 'guangdong',
+                'ling': 2 if raw.get('ling') == 2 else 1,
+            }
         room = {
             'id': uuid.uuid4().hex[:6], 'name': name, 'game': game,
             'max_players': max_players, 'members': [conn], 'host': conn.id,
+            'options': options,
             'created_at': int(time.time()),
         }
         async with ROOM_LOCK:
