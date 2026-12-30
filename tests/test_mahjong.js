@@ -343,4 +343,36 @@ check('UI辅助：相对座位（下右上左）与结算行', () => {
   assert.strictEqual(JSON.stringify(rows[1]), JSON.stringify({ seat: 1, delta: 4, score: 14 }));
   assert.strictEqual(M.settlementRows(null, [0,0,0,0]).length, 0);
 });
+
+check('动画缓动 animPos 起止与单调', () => {
+  assert.strictEqual(JSON.stringify(M.animPos(0,0,100,50,0)), JSON.stringify({x:0,y:0}));
+  assert.strictEqual(JSON.stringify(M.animPos(0,0,100,50,1)), JSON.stringify({x:100,y:50}));
+  assert.ok(M.animPos(0,0,100,0,0.5).x > 50);
+});
+check('危险牌 dangerLevel：现物安全/中张生牌高/字牌边张低', () => {
+  assert.strictEqual(M.dangerLevel(T('man',5),3),0);
+  assert.strictEqual(M.dangerLevel(T('man',5),0),3);
+  assert.strictEqual(M.dangerLevel(T('man',1),0),1);
+  assert.strictEqual(M.dangerLevel(T('wind',1),1),1);
+  assert.strictEqual(M.dangerLevel(T('man',5),2),1);
+});
+check('打哪张听牌 tenpaiDiscards', () => {
+  const hand=[T('man',1),T('man',2),T('man',3),T('man',4),T('man',5),T('man',6),T('pin',7),T('pin',8),T('pin',9),...rep('sou',1,3),T('dragon',1),T('wind',4)];
+  const td=M.tenpaiDiscards(hand,0);
+  assert.ok(td.some(x=>x.tile.s==='wind'&&x.waits.some(t=>t.s==='dragon')));
+});
+check('托管选牌 pickAutoDiscard 打安全牌', () => {
+  const hand=[T('man',5),T('man',1),T('wind',2)];
+  const idx=M.pickAutoDiscard(hand,0,(t)=>t.s==='man'&&t.v===1?3:0);
+  assert.strictEqual(idx,1);
+});
+check('战绩 applyStats 胜/放铳/流局', () => {
+  let st=M.applyStats(null,{winner:0,fan:4,payer:'all'},0,'自摸');
+  assert.strictEqual(st.wins,1); assert.strictEqual(st.zimo,1); assert.strictEqual(st.bestFan,4);
+  st=M.applyStats(st,{winner:1,fan:2,payer:0},0,'荣和');
+  assert.strictEqual(st.dealtIn,1); assert.strictEqual(st.rounds,2);
+  st=M.applyStats(st,{winner:null,fan:0,payer:null},0,null);
+  assert.strictEqual(st.draws,1);
+});
+
 console.log('\n' + passed + ' tests passed');
