@@ -26,13 +26,17 @@
   #start[hidden] { display: none; }
   .table-box { position: relative; display: inline-block; line-height: 0; }
   .table-box canvas { display: block; }
-  #action-overlay { position: absolute; left: 39%; bottom: 17%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 14px 12px; border-radius: 14px; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.12); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); line-height: normal; white-space: nowrap; z-index: 2; }
+  #action-overlay { position: absolute; left: 39%; bottom: 18%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 15px 21px 18px; border-radius: 21px; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.12); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); line-height: normal; white-space: nowrap; z-index: 2; }
   #action-overlay[hidden] { display: none; }
-  #claim-actions, #self-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  #claim-actions, #self-actions, #chi-picker { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+  #chi-picker:empty, #chi-picker[hidden] { display: none; }
+  .mj-chi-choice { display: flex; gap: 4px; padding: 9px 12px; border-radius: 14px; border: 1px solid rgba(253, 230, 138, 0.5); background: rgba(0, 0, 0, 0.35); cursor: pointer; }
+  .mj-chi-choice:hover { background: rgba(234, 179, 8, 0.3); }
+  .mj-chi-choice canvas { display: block; }
   #claim-actions:empty, #self-actions:empty { display: none; }
-  #action-overlay .mj-btn { margin: 0; height: 42px; min-width: 64px; padding: 0 18px; font-size: 17px; font-weight: 600; border-radius: 10px; border: 1px solid rgba(253, 230, 138, 0.5); background: rgba(234, 179, 8, 0.18); color: #fef3c7; }
+  #action-overlay .mj-btn { margin: 0; height: 62px; min-width: 96px; padding: 0 27px; font-size: 26px; font-weight: 600; border-radius: 15px; border: 1px solid rgba(253, 230, 138, 0.5); background: rgba(234, 179, 8, 0.18); color: #fef3c7; }
   #action-overlay .mj-btn:hover { background: rgba(234, 179, 8, 0.4); }
-  .mj-countdown { width: 100%; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
+  .mj-countdown { width: 100%; height: 9px; border-radius: 5px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
   .mj-countdown-fill { height: 100%; width: 100%; background: #eab308; transform-origin: left center; animation-name: mjShrink; animation-timing-function: linear; animation-fill-mode: forwards; }
   @keyframes mjShrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 </style></head>
@@ -44,6 +48,7 @@
     <div id='action-overlay' hidden>
       <div id='claim-actions'></div>
       <div id='self-actions'></div>
+      <div id='chi-picker' hidden></div>
     </div>
   </div>
   <aside>
