@@ -1,11 +1,13 @@
-/* 四人麻将（联机）：满 4 人入座才可开局，座位按房间成员顺序。房主（座位 0）权威：持有牌墙与四家影子手牌，所有动作（弃牌/吃碰杠胡/自摸/暗杠/加杠）先私发房主，房主核对轮次与真实手牌后才广播确认事件，各端只应用确认事件。吃碰杠胡按 胡 > 碰/杠 > 吃 裁定；加杠先开抢杠胡窗口，无人抢才补牌。胡牌含标准 3n+2、七对、十三幺（后两者须门清）。局末按番结算分数，庄家轮换/连庄。手牌自动理牌：万、条、筒、字，按点数升序，新摸的牌放最右侧。 */
+/* 四人麻将（联机）：满 4 人入座才可开局，座位按房间成员顺序。房主（座位 0）权威：持有牌墙与四家影子手牌，所有动作（弃牌/吃碰杠胡/自摸/暗杠/加杠）先私发房主，房主核对轮次与真实手牌后才广播确认事件，各端只应用确认事件。吃碰杠胡按 胡 > 碰/杠 > 吃 裁定；加杠先开抢杠胡窗口，无人抢才补牌。胡牌含标准 3n+2、七对、十三幺（后两者须门清）。局末按番结算分数，庄家轮换/连庄。手牌自动理牌：万、条、筒、字，按点数升序，新摸的牌放最右侧。
+ * MJ-03 开房选项：房主可选令数（1 令=四家各坐庄一轮共 4 个庄次，2 令=两圈；连庄不计庄次，庄次打满整场结束）与玩法（广东默认/四川），开局后锁定，配置经 relay 同步四家、重连可向房主索取。四川：108 张无字牌、定缺（留缺门不能胡）、不能吃、刮风下雨杠分即时记账单独累计（直杠放杠者付 2、弯杠未胡者各付 1、暗杠未胡者各付 2，已胡者不参与）、血战到底（胡家退出继续打，三家胡或摸完流局统一结算）。 */
 (function () {
   'use strict';
   const W = 960, H = 800;
   const SUIT_ORDER = { man: 0, sou: 1, pin: 2, wind: 3, dragon: 4 };
   const SUIT_BASE = { man: 0, sou: 9, pin: 18, wind: 27, dragon: 31 };
   const SEAT_NAME = ['东', '南', '西', '北'];
-  const PHASE_TEXT = { waiting: '等待开局', drawing: '摸牌中', discarding: '出牌中', claiming: '等待吃碰杠胡', finished: '本局结束' };
+  const PHASE_TEXT = { waiting: '等待开局', dingque: '定缺中', drawing: '摸牌中', discarding: '出牌中', claiming: '等待吃碰杠胡', finished: '本局结束' };
+  const SUIT_NAME = { man: '万', sou: '条', pin: '筒' };
   const SERIF = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
   // MJ-02: 固定逻辑尺寸 960x800 等比缩放（CSS 保持宽高比）；移动端手牌放大（64x92，桌面 40x58）。
   function handLayout(mobile) {
@@ -69,16 +71,34 @@
   }
   const inputGuard = makeInputGuard(1500);
 
+  // 开房配置：ling 令数（1/2），variant 玩法（guangdong 广东默认 / sichuan 四川）。
+  function normalizeConfig(c) {
+    return {
+      ling: c && c.ling === 2 ? 2 : 1,
+      variant: c && c.variant === 'sichuan' ? 'sichuan' : 'guangdong',
+    };
+  }
   function fresh() {
     return {
       phase: 'waiting', seats: [], turn: 0, counts: [0, 0, 0, 0], melds: [[], [], [], []],
       discards: [], discardOwners: [], wall: 0, hand: [], hasFresh: false, claim: null, winner: null, reveal: null,
       skipped: [[], [], [], []], dealer: 0, streak: 0, scores: [0, 0, 0, 0],
       settlement: null, nextDealer: 0, nextStreak: 0,
+      config: normalizeConfig(null), configLocked: false,
+      dealerTurnsDone: 0, matchOver: false,
+      missing: [null, null, null, null], huSeats: [], wins: [],
+      gangScores: [0, 0, 0, 0], handDeltas: [0, 0, 0, 0],
     };
   }
+  const isSichuan = () => S.config && S.config.variant === 'sichuan';
+  // 只有房主（座位 0）能改配置，且仅在未开局或整场打满后；开局后锁定。
+  function canChangeConfig(seat) {
+    return seat === 0 && (S.phase === 'waiting' || (S.phase === 'finished' && S.matchOver));
+  }
   function resetRound(text) {
+    const keepConfig = S.config;
     S = fresh();
+    S.config = normalizeConfig(keepConfig);
     dealerWall = null;
     dealerHands = null;
     pendingAgangTile = null;
@@ -144,8 +164,8 @@
     if (tile.v === 2 || tile.v === 8) return 2;
     return 3;
   }
-  // 打哪张能听牌：返回 [{tile, waits}]
-  function tenpaiDiscards(hand, meldCount) {
+  // 打哪张能听牌：返回 [{tile, waits}]；missingSuit 为四川定缺门（留缺门不能胡，提示一并排除）
+  function tenpaiDiscards(hand, meldCount, missingSuit) {
     const out = [], seen = new Set();
     if (!Array.isArray(hand) || hand.length !== 3 * (4 - meldCount) + 2) return out;
     hand.forEach((t, i) => {
@@ -153,7 +173,7 @@
       if (seen.has(k)) return;
       seen.add(k);
       const rest = hand.slice(0, i).concat(hand.slice(i + 1));
-      const w = waitsFor(rest, meldCount);
+      const w = waitsFor(rest, meldCount, missingSuit);
       if (w.length) out.push({ tile: t, waits: w });
     });
     return out;
@@ -254,13 +274,27 @@
     return false;
   }
 
+  // 四川定缺：闭合手牌或副露里留着缺门牌不能胡。
+  function hasMissingSuit(tiles, melds, missingSuit) {
+    if (!missingSuit) return false;
+    if ((tiles || []).some((t) => t.s === missingSuit)) return true;
+    return (melds || []).some((m) => (m.tiles || []).some((t) => t.s === missingSuit));
+  }
+  // 某座位这手牌（含胡的那张）能否胡：牌型成立 + 四川定缺约束。
+  function canHuTiles(seat, tiles) {
+    if (!isWinTiles(tiles, S.melds[seat].length)) return false;
+    if (isSichuan() && hasMissingSuit(tiles, S.melds[seat], S.missing[seat])) return false;
+    return true;
+  }
   // 听牌提示：当前手牌（3n+1 张）加上哪张能胡。
-  function waitsFor(tiles, meldCount) {
+  function waitsFor(tiles, meldCount, missingSuit) {
     const out = [];
     if (!Array.isArray(tiles) || tiles.length !== 3 * (4 - meldCount) + 1) return out;
+    if (missingSuit && tiles.some((t) => t.s === missingSuit)) return out;
     const c = countsOf(tiles);
     const suits = [['man', 9], ['sou', 9], ['pin', 9], ['wind', 4], ['dragon', 3]];
     suits.forEach(([su, max]) => {
+      if (su === missingSuit) return;
       for (let v = 1; v <= max; v++) {
         const t = { s: su, v };
         if (c[tidx(t)] >= 4) continue;
@@ -331,13 +365,14 @@
     const acts = [];
     let chis = [];
     if (seat === from || !Array.isArray(hand)) return { acts, chis };
+    if (S.huSeats.includes(seat)) return { acts, chis }; // 血战已胡退出，不再声明
     const n = countOf(hand, tile);
     const passed = (S.skipped[seat] || []).some((t) => sameTile(t, tile));  // 过水不胡 / 过水不碰
-    if ((kind === 'qianggang' || !passed) && isWinTiles(hand.concat([tile]), S.melds[seat].length)) acts.push('hu');
+    if ((kind === 'qianggang' || !passed) && canHuTiles(seat, hand.concat([tile]))) acts.push('hu');
     if (kind === 'qianggang') return { acts, chis };
     if (!passed && n >= 3) acts.push('gang');
     if (!passed && n >= 2) acts.push('peng');
-    if ((from + 1) % 4 === seat) {
+    if (!isSichuan() && (from + 1) % 4 === seat) { // 四川不能吃
       chis = chiUses(tile, hand);
       if (chis.length) acts.push('chi');
     }
@@ -364,6 +399,7 @@
   function claimDecisionOk(c, seat, x) {
     if (!c || !x || seat === c.discarder) return false;
     if (x.act === 'pass') return true;
+    if (S.huSeats.includes(seat)) return false; // 血战已胡退出
     const tile = c.tile;
     const passed = (S.skipped[seat] || []).some((t) => sameTile(t, tile));
     if (c.kind === 'discard' && passed && (x.act === 'hu' || x.act === 'peng' || x.act === 'gang')) return false;
@@ -378,7 +414,7 @@
     };
     if (x.act === 'hu') {
       return Array.isArray(x.hand) && x.hand.length === S.counts[seat]
-        && isWinTiles(x.hand.concat([tile]), S.melds[seat].length)
+        && canHuTiles(seat, x.hand.concat([tile]))
         && copiesOk(x.hand.concat([tile]));
     }
     if (c.kind !== 'discard') return false; // 抢杠胡窗口只许胡/过
@@ -388,7 +424,7 @@
         && S.counts[seat] >= need && copiesOk(x.use.concat([tile]));
     }
     if (x.act === 'chi') {
-      return seat === (c.discarder + 1) % 4 && validChiShape(tile, x.use)
+      return !isSichuan() && seat === (c.discarder + 1) % 4 && validChiShape(tile, x.use)
         && S.counts[seat] >= 2 && copiesOk(x.use);
     }
     return false;
@@ -408,39 +444,128 @@
   function isHost() { return S.seats.length ? S.seats[0] === meId : !!(roomMembers[0] && roomMembers[0].id === meId); }
 
   // ---------- 局末结算与庄家轮换 ----------
-  // 荣和/抢杠胡：放铳者付番数；自摸：三家各付番数；流局不计分。庄家胡牌或流局连庄，否则下家坐庄。
-  function finishRound(winner, fanTotal, payer) {
-    if (S.phase === 'finished') return '';
-    const deltas = [0, 0, 0, 0];
-    if (winner !== null && fanTotal > 0) {
-      if (payer === 'all') {
-        for (let s = 0; s < 4; s++) if (s !== winner) { deltas[s] -= fanTotal; deltas[winner] += fanTotal; }
-      } else if (Number.isInteger(payer) && payer !== winner) {
-        deltas[payer] -= fanTotal;
-        deltas[winner] += fanTotal;
-      }
+  // 下一个未胡座位（血战跳过已胡退出者）；from 本身未胡时也可返回 from（allowSelf）。
+  function nextActiveSeat(from, allowSelf) {
+    for (let k = allowSelf ? 0 : 1; k <= 4; k++) {
+      const s = (from + k) % 4;
+      if (!S.huSeats.includes(s)) return s;
     }
-    for (let s = 0; s < 4; s++) S.scores[s] += deltas[s];
-    S.settlement = { winner, fan: fanTotal, payer, deltas };
-    if (winner === null || winner === S.dealer) { S.nextDealer = S.dealer; S.nextStreak = S.streak + 1; }
-    else { S.nextDealer = (S.dealer + 1) % 4; S.nextStreak = 0; }
-    S.phase = 'finished';
-    S.claim = null;
+    return from;
+  }
+  // 胡牌番分增量：荣和/抢杠胡放铳者付番数；自摸当时未胡的其他玩家各付番数（广东即三家）。
+  function huDeltas(winner, fanTotal, payer) {
+    const deltas = [0, 0, 0, 0];
+    if (winner === null || !(fanTotal > 0)) return deltas;
+    if (payer === 'all') {
+      for (let s = 0; s < 4; s++) {
+        if (s !== winner && !S.huSeats.includes(s)) { deltas[s] -= fanTotal; deltas[winner] += fanTotal; }
+      }
+    } else if (Number.isInteger(payer) && payer !== winner) {
+      deltas[payer] -= fanTotal;
+      deltas[winner] += fanTotal;
+    }
+    return deltas;
+  }
+  // 四川刮风下雨杠分增量（定稿口径）：直杠放杠者付 2；弯杠未胡者各付 1；暗杠未胡者各付 2。
+  // kind: 'direct' 直杠 / 'bent' 弯杠（加杠）/ 'concealed' 暗杠；payer 仅直杠用（放杠者）。
+  function gangDeltas(kind, seat, payer) {
+    const deltas = [0, 0, 0, 0];
+    if (kind === 'direct') {
+      if (Number.isInteger(payer) && payer !== seat) { deltas[payer] -= 2; deltas[seat] += 2; }
+      return deltas;
+    }
+    const each = kind === 'concealed' ? 2 : 1;
+    for (let s = 0; s < 4; s++) {
+      if (s !== seat && !S.huSeats.includes(s)) { deltas[s] -= each; deltas[seat] += each; }
+    }
+    return deltas;
+  }
+  // 杠成立即时记账：总分与杠分单独累计同步更新，本局增量计入 handDeltas 供局末统一结算展示。
+  function applyGangScore(kind, seat, payer) {
+    if (!isSichuan()) return [0, 0, 0, 0];
+    const deltas = gangDeltas(kind, seat, payer);
+    for (let s = 0; s < 4; s++) {
+      S.scores[s] += deltas[s];
+      S.gangScores[s] += deltas[s];
+      S.handDeltas[s] += deltas[s];
+    }
+    return deltas;
+  }
+  // 庄次推进：庄家轮换（非连庄）才计一个庄次；庄次达到 令数×4 整场打满结束。
+  function advanceMatch() {
+    if (S.nextDealer !== S.dealer) {
+      S.dealerTurnsDone++;
+      if (S.dealerTurnsDone >= S.config.ling * 4) S.matchOver = true;
+    }
+  }
+  function finishText() {
     const scoreText = '分数 ' + S.scores.map((v, s) => SEAT_NAME[s] + (v > 0 ? '+' : '') + v).join(' ');
+    if (S.matchOver) return ' · ' + scoreText + ' · ' + S.config.ling + '令打满，整场结束';
     const dealerText = S.nextDealer === S.dealer
       ? SEAT_NAME[S.dealer] + '家连庄（连庄 ' + S.nextStreak + '）'
       : '下局' + SEAT_NAME[S.nextDealer] + '家坐庄';
     return ' · ' + scoreText + ' · ' + dealerText;
   }
+  // 荣和/抢杠胡：放铳者付番数；自摸：三家各付番数；流局不计分。庄家胡牌或流局连庄，否则下家坐庄。
+  function finishRound(winner, fanTotal, payer) {
+    if (S.phase === 'finished') return '';
+    const deltas = huDeltas(winner, fanTotal, payer);
+    for (let s = 0; s < 4; s++) { S.scores[s] += deltas[s]; S.handDeltas[s] += deltas[s]; }
+    S.settlement = {
+      winner, winners: winner === null ? [] : [winner], fan: fanTotal, payer,
+      deltas: S.handDeltas.slice(), gangScores: S.gangScores.slice(),
+    };
+    if (winner === null || winner === S.dealer) { S.nextDealer = S.dealer; S.nextStreak = S.streak + 1; }
+    else { S.nextDealer = (S.dealer + 1) % 4; S.nextStreak = 0; }
+    advanceMatch();
+    S.settlement.matchOver = S.matchOver;
+    S.phase = 'finished';
+    S.claim = null;
+    return finishText();
+  }
+  // 四川血战胡牌记账：番分即时入账并记录，胡家退出；未满三家胡则续打（turnFrom 为续打起点座位），
+  // 三家胡则统一结算结束。返回是否本局结束。
+  function recordBloodHu(winner, fanTotal, payer, how, turnFrom) {
+    const deltas = huDeltas(winner, fanTotal, payer);
+    for (let s = 0; s < 4; s++) { S.scores[s] += deltas[s]; S.handDeltas[s] += deltas[s]; }
+    S.wins.push({ seat: winner, fan: fanTotal, payer, how, deltas });
+    if (!S.huSeats.includes(winner)) S.huSeats.push(winner);
+    S.winner = winner;
+    if (S.huSeats.length >= 3) { finishBloodRound(); return true; }
+    S.claim = null;
+    S.turn = nextActiveSeat(turnFrom, false);
+    S.phase = 'drawing';
+    return false;
+  }
+  // 血战统一结算：三家胡或摸完流局。庄家已胡或无人胡流局则连庄，否则下家坐庄。
+  function finishBloodRound() {
+    if (S.phase === 'finished') return '';
+    const last = S.wins[S.wins.length - 1] || null;
+    S.settlement = {
+      winner: last ? last.seat : null, winners: S.huSeats.slice(),
+      fan: last ? last.fan : 0, payer: last ? last.payer : null,
+      deltas: S.handDeltas.slice(), gangScores: S.gangScores.slice(), wins: S.wins.slice(),
+    };
+    if (S.huSeats.length === 0 || S.huSeats.includes(S.dealer)) {
+      S.nextDealer = S.dealer; S.nextStreak = S.streak + 1;
+    } else { S.nextDealer = (S.dealer + 1) % 4; S.nextStreak = 0; }
+    advanceMatch();
+    S.settlement.matchOver = S.matchOver;
+    S.phase = 'finished';
+    S.claim = null;
+    return finishText();
+  }
   function setMsg(t) { msg = t; }
 
   function send(ev) { bus.send(ev); }
 
-  function buildWall() {
+  function buildWall(variant) {
     const w = [];
     ['man', 'pin', 'sou'].forEach((s) => { for (let v = 1; v <= 9; v++) for (let k = 0; k < 4; k++) w.push({ s, v }); });
-    for (let v = 1; v <= 4; v++) for (let k = 0; k < 4; k++) w.push({ s: 'wind', v });
-    for (let v = 1; v <= 3; v++) for (let k = 0; k < 4; k++) w.push({ s: 'dragon', v });
+    if (variant !== 'sichuan') { // 四川无字牌：只用筒条万共 108 张；广东 136 张含字牌
+      for (let v = 1; v <= 4; v++) for (let k = 0; k < 4; k++) w.push({ s: 'wind', v });
+      for (let v = 1; v <= 3; v++) for (let k = 0; k < 4; k++) w.push({ s: 'dragon', v });
+    }
     for (let i = w.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [w[i], w[j]] = [w[j], w[i]]; }
     return w;
   }
@@ -499,23 +624,52 @@
 
   function handle(e) {
     switch (e.kind) {
+      case 'config': {
+        // 房主广播的开房配置：改配置只在未开局/整场打满后生效；sync 为重连索取的当前配置（含锁定状态）。
+        if (e.fromSeat !== 0) break;
+        if (!e.sync && !canChangeConfig(0)) break;
+        S.config = normalizeConfig(e.config);
+        if (e.sync) S.configLocked = !!e.locked;
+        setMsg('开房选项：' + S.config.ling + '令 · ' + (isSichuan() ? '四川麻将' : '广东麻将'));
+        break;
+      }
+      case 'dingque': {
+        if (!isSichuan() || S.phase !== 'dingque') break;
+        if (!Number.isInteger(e.seat) || e.seat < 0 || e.seat > 3) break;
+        if (!SUIT_NAME[e.suit] || S.missing[e.seat]) break;
+        S.missing[e.seat] = e.suit;
+        if (S.missing.every(Boolean)) {
+          S.phase = 'drawing';
+          S.turn = S.dealer;
+          setMsg('定缺完成：' + S.missing.map((su, s) => SEAT_NAME[s] + '缺' + SUIT_NAME[su]).join(' ') + '，' + SEAT_NAME[S.dealer] + '家先摸牌');
+        } else {
+          setMsg(SEAT_NAME[e.seat] + '家已定缺，等待其他家定缺'); // 四家选完才公开缺门
+        }
+        break;
+      }
       case 'start': {
         if (S.phase !== 'waiting' && S.phase !== 'finished') break;
         if (!Array.isArray(e.seats) || e.seats.length !== 4) break;
         const hand = S.hand;
+        const keepConfig = S.config;
         S = fresh();
         S.hand = hand;
+        S.config = normalizeConfig(e.config || keepConfig);
+        S.configLocked = true;
         S.seats = e.seats.slice();
         S.dealer = Number.isInteger(e.dealer) ? e.dealer : 0;
         S.streak = Number.isInteger(e.streak) ? e.streak : 0;
+        S.dealerTurnsDone = Number.isInteger(e.dealerTurnsDone) ? e.dealerTurnsDone : 0;
         if (Array.isArray(e.scores) && e.scores.length === 4) S.scores = e.scores.slice();
         S.turn = S.dealer;
-        S.phase = 'drawing';
+        S.phase = isSichuan() ? 'dingque' : 'drawing';
         S.counts = [13, 13, 13, 13];
         S.wall = e.left;
         drawReqPending = false;
         pendingAgangTile = null;
-        setMsg('开局：' + SEAT_NAME[S.dealer] + '家坐庄' + (S.streak ? '（连庄 ' + S.streak + '）' : '') + '，先摸牌');
+        setMsg('开局：' + S.config.ling + '令 · ' + (isSichuan() ? '四川' : '广东') + '，'
+          + SEAT_NAME[S.dealer] + '家坐庄' + (S.streak ? '（连庄 ' + S.streak + '）' : '')
+          + (isSichuan() ? '，先定缺' : '，先摸牌'));
         break;
       }
       case 'hand': {
@@ -543,9 +697,14 @@
       }
       case 'draw_game': {
         if (!inGame()) break;
-        S.winner = null;
         showAction('流局', '#a8c7b5', 330);
-        setMsg('流局：牌墙已摸完' + finishRound(null, 0, null));
+        if (isSichuan()) {
+          // 血战摸完流局：已胡番分与杠分已即时记账，此处统一结算收尾。
+          setMsg('流局：牌墙已摸完，血战统一结算' + finishBloodRound());
+        } else {
+          S.winner = null;
+          setMsg('流局：牌墙已摸完' + finishRound(null, 0, null));
+        }
         break;
       }
       case 'discard': {
@@ -580,12 +739,19 @@
       }
       case 'zimo': {
         if (S.phase !== 'discarding' || S.turn !== e.seat || S.claim) break;
+        if (S.huSeats.includes(e.seat)) break;
         const tiles = (e.hand || []).map((t) => ({ s: t.s, v: t.v }));
-        if (tiles.length !== S.counts[e.seat] || !isWinTiles(tiles, S.melds[e.seat].length)) break;
+        if (tiles.length !== S.counts[e.seat] || !canHuTiles(e.seat, tiles)) break;
         S.winner = e.seat;
         S.reveal = { seat: e.seat, tiles, melds: S.melds[e.seat].slice(), how: '自摸', fan: scoreWin(tiles, S.melds[e.seat]) };
         showAction('自摸', '#fbbf24', 880);
-        setMsg(seatLabel(e.seat) + '自摸胡牌 · ' + fanText(S.reveal.fan) + finishRound(e.seat, S.reveal.fan.total, 'all'));
+        if (isSichuan()) {
+          const ended = recordBloodHu(e.seat, S.reveal.fan.total, 'all', '自摸', e.seat);
+          setMsg(seatLabel(e.seat) + '自摸胡牌 · ' + fanText(S.reveal.fan)
+            + (ended ? finishText() : '，血战继续，轮到' + SEAT_NAME[S.turn] + '家摸牌'));
+        } else {
+          setMsg(seatLabel(e.seat) + '自摸胡牌 · ' + fanText(S.reveal.fan) + finishRound(e.seat, S.reveal.fan.total, 'all'));
+        }
         break;
       }
       case 'agang': {
@@ -599,8 +765,9 @@
         if (own) pendingAgangTile = null;
         S.phase = 'drawing';
         S.turn = e.seat;
+        const gangGain = applyGangScore('concealed', e.seat, null)[e.seat];
         showAction('暗杠', '#c084fc', 740);
-        setMsg(seatLabel(e.seat) + '暗杠，补牌');
+        setMsg(seatLabel(e.seat) + '暗杠' + (gangGain ? '，杠分+' + gangGain : '') + '，补牌');
         break;
       }
       case 'jgang_claim': {
@@ -665,16 +832,17 @@
     S.claim = null;
     if (act === 'pass') {
       if (c.kind === 'qianggang') {
-        // 无人抢杠：加杠成立，升级副露并补牌。
+        // 无人抢杠：加杠（弯杠）成立，升级副露、记杠分并补牌。
         const m = S.melds[d].find((x) => x.type === 'peng' && x.tiles && sameTile(x.tiles[0], tile));
         if (m) { m.type = 'gang'; m.tiles.push({ s: tile.s, v: tile.v }); }
+        const gangGain = applyGangScore('bent', d, null)[d];
         S.turn = d;
         S.phase = 'drawing';
         showAction('杠', '#c084fc', 740);
-        setMsg(seatLabel(d) + '加杠成立，补牌');
+        setMsg(seatLabel(d) + '加杠成立' + (gangGain ? '，杠分+' + gangGain : '') + '，补牌');
         return;
       }
-      S.turn = (d + 1) % 4;
+      S.turn = nextActiveSeat(d, false);
       S.phase = 'drawing';
       setMsg('无人吃碰杠胡，轮到' + SEAT_NAME[S.turn] + '家摸牌');
       return;
@@ -687,8 +855,15 @@
       S.reveal = { seat: winner, tiles, melds: S.melds[winner].slice(), how: c.kind === 'qianggang' ? '抢杠胡' : '荣和', fan: scoreWin(tiles, S.melds[winner]) };
       showAction('胡', '#f87171', 880);
       const how = c.kind === 'qianggang' ? '抢杠胡 ' : '荣和 ';
-      setMsg(seatLabel(winner) + how + Tiles.label(tile) + ' · ' + fanText(S.reveal.fan)
-        + finishRound(winner, S.reveal.fan.total, d));
+      if (isSichuan()) {
+        // 血战：胡家退出续打，续打从放铳/加杠者下家起跳过已胡者。
+        const ended = recordBloodHu(winner, S.reveal.fan.total, d, S.reveal.how, d);
+        setMsg(seatLabel(winner) + how + Tiles.label(tile) + ' · ' + fanText(S.reveal.fan)
+          + (ended ? finishText() : '，血战继续，轮到' + SEAT_NAME[S.turn] + '家摸牌'));
+      } else {
+        setMsg(seatLabel(winner) + how + Tiles.label(tile) + ' · ' + fanText(S.reveal.fan)
+          + finishRound(winner, S.reveal.fan.total, d));
+      }
       return;
     }
     if (act === 'peng' || act === 'gang') {
@@ -700,8 +875,10 @@
       if (winner === mine()) { removeN(S.hand, tile, n); S.hasFresh = false; sortHand(); }
       S.turn = winner;
       S.phase = act === 'peng' ? 'discarding' : 'drawing';
+      const gangGain = act === 'gang' ? applyGangScore('direct', winner, d)[winner] : 0;
       showAction(act === 'peng' ? '碰' : '杠', act === 'peng' ? '#60a5fa' : '#c084fc', act === 'peng' ? 620 : 740);
-      setMsg(seatLabel(winner) + (act === 'peng' ? '碰 ' : '杠 ') + Tiles.label(tile));
+      setMsg(seatLabel(winner) + (act === 'peng' ? '碰 ' : '杠 ') + Tiles.label(tile)
+        + (gangGain ? '，杠分+' + gangGain : ''));
       return;
     }
     // 吃
@@ -727,6 +904,11 @@
   function hostValidate(e) {
     if (!dealerHands || !e || !Number.isInteger(e.seat) || e.seat < 0 || e.seat > 3) return null;
     const seat = e.seat, shadow = dealerHands[seat];
+    if (e.kind === 'dingque') {
+      if (!isSichuan() || S.phase !== 'dingque' || !SUIT_NAME[e.suit] || S.missing[seat]) return null;
+      return { kind: 'dingque', seat, suit: e.suit };
+    }
+    if (S.huSeats.includes(seat)) return null; // 血战已胡退出，不再接受其动作
     if (e.kind === 'discard') {
       if (S.phase !== 'discarding' || S.turn !== seat || S.claim || !validTile(e.tile)) return null;
       if (countOf(shadow, e.tile) < 1) return null;
@@ -743,7 +925,7 @@
       const passed = (S.skipped[seat] || []).some((t) => sameTile(t, tile));
       if (e.act === 'hu') {
         if (c.kind === 'discard' && passed) return null;
-        if (!isWinTiles(shadow.concat([tile]), S.melds[seat].length)) return null;
+        if (!canHuTiles(seat, shadow.concat([tile]))) return null;
         return { kind: 'decide', seat, act: 'hu', hand: shadow.map((t) => ({ s: t.s, v: t.v })) };
       }
       if (c.kind !== 'discard' || passed) return null;
@@ -753,7 +935,7 @@
         return { kind: 'decide', seat, act: e.act, use: Array.from({ length: need }, () => ({ s: tile.s, v: tile.v })) };
       }
       if (e.act === 'chi') {
-        if (seat !== (c.discarder + 1) % 4 || !validChiShape(tile, e.use)) return null;
+        if (isSichuan() || seat !== (c.discarder + 1) % 4 || !validChiShape(tile, e.use)) return null;
         if (countOf(shadow, e.use[0]) < 1 || countOf(shadow, e.use[1]) < 1) return null;
         if (sameTile(e.use[0], e.use[1]) && countOf(shadow, e.use[0]) < 2) return null;
         return { kind: 'decide', seat, act: 'chi', use: e.use.map((t) => ({ s: t.s, v: t.v })) };
@@ -762,7 +944,7 @@
     }
     if (e.kind === 'zimo') {
       if (S.phase !== 'discarding' || S.turn !== seat || S.claim) return null;
-      if (!isWinTiles(shadow, S.melds[seat].length)) return null;
+      if (!canHuTiles(seat, shadow)) return null;
       return { kind: 'zimo', seat, hand: shadow.map((t) => ({ s: t.s, v: t.v })) };
     }
     if (e.kind === 'agang') {
@@ -843,15 +1025,24 @@
     }
   }
 
-  // 开局：必须满 4 人，且只能由房主（房间第一位）发起；庄家/连庄/分数承接上一局结算。
+  // 房主改开房选项：仅未开局/整场打满后，改完广播四家同步；非房主或锁定后忽略。
+  function changeConfig(patch) {
+    if (!isHost() || !canChangeConfig(0)) return false;
+    const ev = { kind: 'config', fromSeat: 0, config: normalizeConfig(Object.assign({}, S.config, patch)) };
+    send(ev);
+    apply(ev);
+    return true;
+  }
+  // 开局：必须满 4 人，且只能由房主（房间第一位）发起；庄家/连庄/分数/庄次承接上一局结算，
+  // 整场打满（matchOver）后再开为新一场：分数与庄次清零、东家起庄，配置可先改再开。
   function startGame() {
     const ids = roomMembers.map((x) => x.id);
     if (ids.length !== 4 || ids[0] !== meId) return;
     if (S.phase !== 'waiting' && S.phase !== 'finished') return;
-    const prev = S.phase === 'finished'
-      ? { dealer: S.nextDealer, streak: S.nextStreak, scores: S.scores.slice() }
-      : { dealer: 0, streak: 0, scores: [0, 0, 0, 0] };
-    const wall = buildWall();
+    const prev = S.phase === 'finished' && !S.matchOver
+      ? { dealer: S.nextDealer, streak: S.nextStreak, scores: S.scores.slice(), dealerTurnsDone: S.dealerTurnsDone }
+      : { dealer: 0, streak: 0, scores: [0, 0, 0, 0], dealerTurnsDone: 0 };
+    const wall = buildWall(S.config.variant);
     const hands = [0, 1, 2, 3].map(() => wall.splice(0, 13));
     dealerWall = wall;
     dealerHands = hands.map((h) => h.map((t) => ({ s: t.s, v: t.v })));
@@ -860,7 +1051,10 @@
       if (id === meId) apply({ kind: 'hand', tiles });
       else bus.raw({ type: 'relay', to: id, data: { kind: 'hand', tiles } });
     });
-    const ev = { kind: 'start', seats: ids, left: wall.length, dealer: prev.dealer, streak: prev.streak, scores: prev.scores };
+    const ev = {
+      kind: 'start', seats: ids, left: wall.length, dealer: prev.dealer, streak: prev.streak,
+      scores: prev.scores, config: normalizeConfig(S.config), dealerTurnsDone: prev.dealerTurnsDone,
+    };
     send(ev);
     apply(ev);
   }
@@ -883,6 +1077,18 @@
   function zimo() {
     if (!inputGuard.claim(['self', 'zimo', mine(), S.turn, S.wall, S.hand.length].join(':'))) return;
     sendAction({ kind: 'zimo', seat: mine() });
+  }
+  function dingque(suit) {
+    sendAction({ kind: 'dingque', seat: mine(), suit });
+  }
+  // 托管定缺：选手里张数最少的一门（同数按万条筒顺序）。
+  function pickMissingSuit(hand) {
+    let best = 'man', bestN = Infinity;
+    ['man', 'sou', 'pin'].forEach((su) => {
+      const n = (hand || []).filter((t) => t.s === su).length;
+      if (n < bestN) { bestN = n; best = su; }
+    });
+    return best;
   }
   function discardAt(idx) {
     const t = S.hand[idx];
@@ -1106,10 +1312,14 @@
     ctx.strokeStyle = '#eab308'; ctx.lineWidth = 2; ctx.stroke();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = '#fde68a'; ctx.font = 'bold 34px ' + SERIF;
-    const title = st.winner === null ? '流局' : SEAT_NAME[st.winner] + '家 ' + ((S.reveal && S.reveal.how) || '胡牌');
+    const title = st.winners && st.winners.length > 1
+      ? '血战到底 ' + st.winners.map((s) => SEAT_NAME[s]).join('、') + '家胡牌'
+      : st.winner === null ? '流局' : SEAT_NAME[st.winner] + '家 ' + ((S.reveal && S.reveal.how) || '胡牌');
     ctx.fillText(title, W / 2, 158);
     ctx.font = '14px ' + SERIF; ctx.fillStyle = '#a8c7b5';
-    ctx.fillText(st.winner === null ? '牌墙摸完，本局不计分' : (S.reveal ? fanText(S.reveal.fan) : ''), W / 2, 190);
+    ctx.fillText(st.winner === null && !(st.winners && st.winners.length)
+      ? '牌墙摸完，本局不计分'
+      : (S.reveal ? fanText(S.reveal.fan) : '') + (isSichuan() ? ' · 杠分 ' + S.gangScores.map((v, s) => SEAT_NAME[s] + (v > 0 ? '+' : '') + v).join(' ') : ''), W / 2, 190);
     if (S.reveal) {
       const tiles = S.reveal.tiles.slice().sort(cmpTile);
       const tw = 38, step = 42, x0 = W / 2 - (tiles.length * step - 4) / 2;
@@ -1150,7 +1360,8 @@
       ctx.fillText('总分 ' + (r.score > 0 ? '+' : '') + r.score, x + 64, y0 + 60);
     });
     ctx.fillStyle = '#fde68a'; ctx.font = '13px ' + SERIF;
-    ctx.fillText(S.nextDealer === S.dealer ? SEAT_NAME[S.dealer] + '家连庄（连庄 ' + S.nextStreak + '）' : '下局' + SEAT_NAME[S.nextDealer] + '家坐庄', W / 2, 556);
+    ctx.fillText(S.matchOver ? S.config.ling + '令打满，整场结束'
+      : S.nextDealer === S.dealer ? SEAT_NAME[S.dealer] + '家连庄（连庄 ' + S.nextStreak + '）' : '下局' + SEAT_NAME[S.nextDealer] + '家坐庄', W / 2, 556);
     ctx.restore();
   }
   function drawBanner() {
@@ -1254,6 +1465,10 @@
     if (typeof setTimeout === 'undefined' || locked() || mine() < 0) return;
     const c = S.claim;
     let key = '', fn = null, delay = 700;
+    if (trustee && S.phase === 'dingque' && !S.missing[mine()]) {
+      key = 'dingque:' + mine();
+      fn = () => dingque(pickMissingSuit(S.hand));
+    } else
     if (c && !c.resolved && c.pending && c.pending.includes(mine()) && !c.decisions[mine()]) {
       const acts = c.opts[mine()].acts;
       if ((autoPass || trustee) && !acts.includes('hu')) { key = 'pass:' + c.discarder + c.tile.s + c.tile.v + S.discards.length; fn = () => decide('pass'); }
@@ -1261,7 +1476,7 @@
     } else if (trustee && S.phase === 'discarding' && S.turn === mine() && !S.claim) {
       key = 'discard:' + S.wall + ':' + S.hand.length + ':' + S.discards.length;
       fn = () => {
-        if (isWinTiles(S.hand, S.melds[mine()].length)) { zimo(); return; }
+        if (canHuTiles(mine(), S.hand)) { zimo(); return; }
         const idx = pickAutoDiscard(S.hand, S.melds[mine()].length);
         if (idx >= 0) discardAt(idx);
       };
@@ -1305,9 +1520,15 @@
       if (o.acts.includes('chi')) o.chis.forEach((u) => mkChiBtn(claimBox, c.tile, u, () => decide('chi', u)));
       mkBtn(claimBox, '【过】', () => decide('pass'), 'mj-act-pass');
     }
+    if (!locked() && S.phase === 'dingque' && mine() >= 0 && !S.missing[mine()]) {
+      ['man', 'sou', 'pin'].forEach((su) => {
+        const n = S.hand.filter((t) => t.s === su).length;
+        mkBtn(selfBox, '定缺' + SUIT_NAME[su] + '（' + n + '张）', () => dingque(su));
+      });
+    }
     if (!locked() && S.phase === 'discarding' && S.turn === mine() && !S.claim) {
       const m = mine();
-      if (isWinTiles(S.hand, S.melds[m].length)) mkBtn(selfBox, '【自摸】', zimo, 'mj-act-hu');
+      if (canHuTiles(m, S.hand)) mkBtn(selfBox, '【自摸】', zimo, 'mj-act-hu');
       const seen = new Set();
       S.hand.forEach((t) => {
         const k = t.s + t.v;
@@ -1323,7 +1544,12 @@
       });
     }
     $('start').hidden = !canStart();
-    $('start').textContent = S.phase === 'finished' ? '下一局' : '开局发牌';
+    $('start').textContent = S.phase === 'finished' ? (S.matchOver ? '新一场' : '下一局') : '开局发牌';
+    // 开房选项 UI：房主未锁定可改，非房主只读、开局后锁定；值始终以同步配置为准。
+    const lingEl = $('ling-select'), variantEl = $('variant-select');
+    const editable = isHost() && canChangeConfig(0);
+    if (lingEl) { lingEl.value = String(S.config.ling); lingEl.disabled = !editable; }
+    if (variantEl) { variantEl.value = S.config.variant; variantEl.disabled = !editable; }
   }
 
   function render() {
@@ -1338,12 +1564,16 @@
     drawHand();
     if (locked()) drawLock();
     $('phase').textContent = '阶段：' + PHASE_TEXT[S.phase]
-      + (inGame() ? ' · 轮到' + SEAT_NAME[S.turn] + '家' : '')
+      + ' · ' + S.config.ling + '令' + (isSichuan() ? '四川' : '广东')
+      + (S.seats.length ? ' · 庄次 ' + Math.min(S.dealerTurnsDone + (S.matchOver ? 0 : 1), S.config.ling * 4) + '/' + (S.config.ling * 4) : '')
+      + (inGame() && S.phase !== 'dingque' ? ' · 轮到' + SEAT_NAME[S.turn] + '家' : '')
       + (S.seats.length ? ' · 庄家' + SEAT_NAME[S.dealer] + '家' + (S.streak ? '（连庄 ' + S.streak + '）' : '') : '')
-      + ' · 牌墙剩余 ' + S.wall + ' 张';
+      + ' · 牌墙剩余 ' + S.wall + ' 张'
+      + (S.matchOver ? ' · 整场结束' : '');
     $('msg').textContent = msg;
-    const waits = inGame() && mine() >= 0 ? waitsFor(S.hand, S.melds[mine()].length) : [];
-    const td = inGame() && mine() >= 0 && S.phase === 'discarding' && S.turn === mine() ? tenpaiDiscards(S.hand, S.melds[mine()].length) : [];
+    const myMissing = mine() >= 0 && isSichuan() ? S.missing[mine()] : null;
+    const waits = inGame() && mine() >= 0 ? waitsFor(S.hand, S.melds[mine()].length, myMissing) : [];
+    const td = inGame() && mine() >= 0 && S.phase === 'discarding' && S.turn === mine() ? tenpaiDiscards(S.hand, S.melds[mine()].length, myMissing) : [];
     $('waits').textContent = waits.length
       ? '听牌：' + waits.map((t) => Tiles.label(t) + '×' + Math.max(0, 4 - visibleCount(t, false) - countOf(S.hand, t))).join(' ')
       : td.length ? '打 ' + td.map((x) => Tiles.label(x.tile) + ' 听 ' + x.waits.map((t) => Tiles.label(t)).join('/')).join('；') : '';
@@ -1358,7 +1588,9 @@
     const stEl = $('stats');
     if (stEl) stEl.textContent = '战绩 ' + stats.rounds + '局 胜' + stats.wins + '（自摸' + stats.zimo + '/荣和' + stats.ron + '） 放铳' + stats.dealtIn + ' 流局' + stats.draws + ' 最高' + stats.bestFan + '番';
     scheduleAuto();
-    $('seatinfo').textContent = '入座 ' + roomMembers.length + '/4：' + roomMembers.map((x, i) => SEAT_NAME[i] + ' ' + x.name).join('  ');
+    $('seatinfo').textContent = '入座 ' + roomMembers.length + '/4：' + roomMembers.map((x, i) => SEAT_NAME[i] + ' ' + x.name
+      + (isSichuan() && S.missing[i] && S.phase !== 'dingque' ? '（缺' + SUIT_NAME[S.missing[i]] + '）' : '')
+      + (S.huSeats.includes(i) ? '（已胡）' : '')).join('  ');
     renderButtons();
   }
 
@@ -1373,13 +1605,21 @@
 
   // ---------- 网络消息 ----------
   // 动作请求只进房主校验；确认事件只认房主（座位 0）广播。非房主直接广播的动作一律忽略。
-  const ACTION_KINDS = ['discard', 'decide', 'zimo', 'agang', 'jgang'];
-  const CONFIRMED_KINDS = ['discard', 'decide', 'zimo', 'agang', 'jgang_claim'];
+  const ACTION_KINDS = ['discard', 'decide', 'zimo', 'agang', 'jgang', 'dingque'];
+  const CONFIRMED_KINDS = ['discard', 'decide', 'zimo', 'agang', 'jgang_claim', 'dingque'];
   function handleRelay(m) {
     const d = m.data || {};
     const from = m.from && m.from.id;
     if (!d.kind || !from) return;
     const hostId = roomMembers[0] && roomMembers[0].id;
+    if (d.kind === 'config') { if (from === hostId) apply(d); return; }
+    if (d.kind === 'config_req') {
+      // 断线重连/新入座向房主索取当前配置，房主私发回复（含锁定状态）。
+      if (isHost() && from !== meId) {
+        bus.raw({ type: 'relay', to: from, data: { kind: 'config', fromSeat: 0, sync: true, locked: S.configLocked, config: normalizeConfig(S.config) } });
+      }
+      return;
+    }
     if (d.kind === 'draw_req') {
       if (dealerWall && inGame() && S.phase === 'drawing' && seatOf(from) === S.turn) dealerDraw(S.turn);
       return;
@@ -1467,6 +1707,12 @@
     addEventListener('resize', () => { HAND = handLayout(isMobileLayout()); render(); });
   }
   $('start').addEventListener('click', startGame);
+  [['ling-select', (v) => changeConfig({ ling: Number(v) })],
+   ['variant-select', (v) => changeConfig({ variant: v })]].forEach(([id, set]) => {
+    const el = $(id);
+    if (!el || !el.addEventListener) return;
+    el.addEventListener('change', () => { if (!set(el.value)) render(); });
+  });
   [['sound-toggle', () => soundOn, (v) => { soundOn = v; store.set('sound', v); }],
    ['autopass-toggle', () => autoPass, (v) => { autoPass = v; store.set('autopass', v); render(); }],
    ['trustee-toggle', () => trustee, (v) => { trustee = v; store.set('trustee', v); autoKey = ''; render(); }]].forEach(([id, get, set]) => {
@@ -1476,10 +1722,15 @@
     el.addEventListener('change', () => set(!!el.checked));
   });
 
+  function requestConfig() {
+    const hostId = roomMembers[0] && roomMembers[0].id;
+    if (hostId && hostId !== meId) bus.raw({ type: 'relay', to: hostId, data: { kind: 'config_req' } });
+  }
   bus.on('room_joined', (m) => {
     meId = m.you;
     roomMembers = (m.room && m.room.members) || [];
     onMembersChanged();
+    requestConfig();
   });
   bus.on('room_updated', (m) => {
     roomMembers = (m.room && m.room.members) || [];
@@ -1496,7 +1747,7 @@
   }
   bus.on('open', () => {
     $('status').textContent = '已连接';
-    if (wasConnected) { connBanner(true, '已重连。若牌局状态对不上，请房主重新开局（当前协议无状态快照恢复）。'); setTimeout(() => connBanner(false), 5000); }
+    if (wasConnected) { requestConfig(); connBanner(true, '已重连，正在同步开房选项。若牌局状态对不上，请房主重新开局（当前协议无状态快照恢复）。'); setTimeout(() => connBanner(false), 5000); }
     wasConnected = true;
   });
   bus.on('close', () => { $('status').textContent = '重连中'; connBanner(true, '连接断开，正在重连…牌局可能中断，请勿刷新。'); });
@@ -1509,6 +1760,8 @@
     module.exports = {
       isWinTiles, waitsFor, scoreWin, claimDecisionOk, optsFor, hostValidate, hostProcess, handle, finishRound, fresh,
       seatRelative, settlementRows, animPos, dangerLevel, tenpaiDiscards, pickAutoDiscard, applyStats, CLAIM_MS, handLayout, makeInputGuard,
+      normalizeConfig, canChangeConfig, changeConfig, buildWall, hasMissingSuit, canHuTiles,
+      gangDeltas, applyGangScore, recordBloodHu, finishBloodRound, nextActiveSeat, pickMissingSuit, handleRelay,
       getState: () => S, setState: (s) => { S = s; },
       getDealerHands: () => dealerHands, setDealerHands: (h) => { dealerHands = h; },
       setMe: (id, members) => { meId = id; roomMembers = members || []; },

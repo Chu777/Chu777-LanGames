@@ -375,4 +375,229 @@ check('战绩 applyStats 胜/放铳/流局', () => {
   assert.strictEqual(st.draws,1);
 });
 
+// ---------- MJ-03 开房选项：令数/玩法、房主独改、锁定与同步 ----------
+check('MJ-03 配置默认广东1令，非法值归一化', () => {
+  assert.strictEqual(JSON.stringify(M.normalizeConfig(null)), JSON.stringify({ ling: 1, variant: 'guangdong' }));
+  assert.strictEqual(JSON.stringify(M.normalizeConfig({ ling: 2, variant: 'sichuan' })), JSON.stringify({ ling: 2, variant: 'sichuan' }));
+  assert.strictEqual(JSON.stringify(M.normalizeConfig({ ling: 9, variant: 'x' })), JSON.stringify({ ling: 1, variant: 'guangdong' }));
+});
+
+check('MJ-03 只有房主能改配置，开局后锁定，同步配置四家一致', () => {
+  const S = M.fresh(); M.setState(S);
+  M.setMe('a', ['a', 'b', 'c', 'd'].map((id) => ({ id, name: id })));
+  assert.strictEqual(M.canChangeConfig(0), true);
+  assert.strictEqual(M.canChangeConfig(1), false);
+  // 非房主广播的配置不生效；房主广播生效
+  M.handle({ kind: 'config', fromSeat: 1, config: { ling: 2, variant: 'sichuan' } });
+  assert.strictEqual(S.config.variant, 'guangdong');
+  M.handle({ kind: 'config', fromSeat: 0, config: { ling: 2, variant: 'sichuan' } });
+  assert.strictEqual(JSON.stringify(S.config), JSON.stringify({ ling: 2, variant: 'sichuan' }));
+  // 开局后锁定：普通改配置不生效，重连 sync 可拿到当前配置与锁定状态
+  S.phase = 'discarding'; S.configLocked = true;
+  assert.strictEqual(M.canChangeConfig(0), false);
+  M.handle({ kind: 'config', fromSeat: 0, config: { ling: 1, variant: 'guangdong' } });
+  assert.strictEqual(S.config.variant, 'sichuan');
+  const S2 = M.fresh(); M.setState(S2);
+  M.handleRelay({ from: { id: 'a' }, data: { kind: 'config', fromSeat: 0, sync: true, locked: true, config: { ling: 2, variant: 'sichuan' } } });
+  assert.strictEqual(JSON.stringify(S2.config), JSON.stringify({ ling: 2, variant: 'sichuan' }));
+  assert.strictEqual(S2.configLocked, true);
+});
+
+check('MJ-03 令数轮庄：1令四庄次打满结束，连庄不计庄次', () => {
+  let dealer = 0, turns = 0, over = false;
+  for (let i = 0; i < 4; i++) {
+    const S = M.fresh(); M.setState(S);
+    S.phase = 'discarding'; S.dealer = dealer; S.dealerTurnsDone = turns;
+    S.config = { ling: 1, variant: 'guangdong' };
+    M.finishRound((dealer + 1) % 4, 1, dealer); // 非庄胡，下家坐庄
+    dealer = S.nextDealer; turns = S.dealerTurnsDone; over = S.matchOver;
+    assert.strictEqual(turns, i + 1);
+  }
+  assert.strictEqual(dealer, 0); // 东南西北各坐庄一轮回到东家
+  assert.strictEqual(over, true);
+  // 连庄不推进庄次
+  const S = M.fresh(); M.setState(S);
+  S.phase = 'discarding'; S.dealer = 2; S.dealerTurnsDone = 2;
+  M.finishRound(2, 1, 'all');
+  assert.strictEqual(S.dealerTurnsDone, 2);
+  assert.strictEqual(S.matchOver, false);
+});
+
+check('MJ-03 2令两圈：四庄次不结束，八庄次打满结束', () => {
+  let dealer = 0, turns = 0, over = false;
+  for (let i = 0; i < 8; i++) {
+    const S = M.fresh(); M.setState(S);
+    S.phase = 'discarding'; S.dealer = dealer; S.dealerTurnsDone = turns;
+    S.config = { ling: 2, variant: 'guangdong' };
+    M.finishRound((dealer + 1) % 4, 1, dealer);
+    dealer = S.nextDealer; turns = S.dealerTurnsDone; over = S.matchOver;
+    if (i === 3) assert.strictEqual(over, false);
+  }
+  assert.strictEqual(turns, 8);
+  assert.strictEqual(over, true);
+});
+
+// ---------- MJ-03 四川玩法 ----------
+check('MJ-03 四川牌墙108张无字牌，广东136张含字牌', () => {
+  const sc = M.buildWall('sichuan');
+  assert.strictEqual(sc.length, 108);
+  assert.ok(sc.every((t) => ['man', 'sou', 'pin'].includes(t.s)));
+  ['man', 'sou', 'pin'].forEach((su) => assert.strictEqual(sc.filter((t) => t.s === su).length, 36));
+  assert.strictEqual(M.buildWall('guangdong').length, 136);
+  assert.strictEqual(M.buildWall().length, 136);
+});
+
+function sichuanState() {
+  const S = M.fresh();
+  S.config = { ling: 1, variant: 'sichuan' };
+  S.configLocked = true;
+  S.seats = ['a', 'b', 'c', 'd'];
+  S.missing = ['pin', 'pin', 'pin', 'pin'];
+  M.setState(S);
+  M.setMe('a', S.seats.map((id) => ({ id, name: id })));
+  return S;
+}
+const WIN_NO_PIN = [
+  T('man', 1), T('man', 2), T('man', 3), T('man', 4), T('man', 5), T('man', 6),
+  T('sou', 7), T('sou', 8), T('sou', 9), ...rep('sou', 1, 3), ...rep('man', 2, 2),
+];
+
+check('MJ-03 四川开局先定缺，四家选完才摸牌', () => {
+  const S = M.fresh(); M.setState(S);
+  M.setMe('a', ['a', 'b', 'c', 'd'].map((id) => ({ id, name: id })));
+  M.handle({ kind: 'start', seats: ['a', 'b', 'c', 'd'], left: 56, dealer: 0, streak: 0, scores: [0, 0, 0, 0], config: { ling: 2, variant: 'sichuan' }, dealerTurnsDone: 0 });
+  const cur = M.getState();
+  assert.strictEqual(cur.phase, 'dingque');
+  assert.strictEqual(cur.configLocked, true);
+  M.setDealerHands([[], [], [], []]);
+  assert.ok(M.hostValidate({ kind: 'dingque', seat: 0, suit: 'pin' }));
+  assert.strictEqual(M.hostValidate({ kind: 'dingque', seat: 0, suit: 'wind' }), null);
+  M.handle({ kind: 'dingque', seat: 0, suit: 'pin' });
+  M.handle({ kind: 'dingque', seat: 1, suit: 'man' });
+  M.handle({ kind: 'dingque', seat: 2, suit: 'sou' });
+  assert.strictEqual(cur.phase, 'dingque');
+  M.handle({ kind: 'dingque', seat: 3, suit: 'pin' });
+  assert.strictEqual(cur.phase, 'drawing');
+  assert.strictEqual(cur.turn, 0);
+  assert.strictEqual(M.pickMissingSuit([T('man', 1), T('sou', 2), T('sou', 3)]), 'pin');
+});
+
+check('MJ-03 定缺留缺门不能胡，打掉缺门后可胡；四川不能吃', () => {
+  const S = sichuanState();
+  S.phase = 'claiming'; S.counts = [13, 13, 13, 13];
+  // 座位1听万5，但手里留筒子对子（缺筒）不能胡
+  const waiter = [T('man', 3), T('man', 4), T('sou', 4), T('sou', 5), T('sou', 6),
+    T('sou', 7), T('sou', 8), T('sou', 9), ...rep('sou', 1, 3), ...rep('pin', 2, 2)];
+  assert.strictEqual(M.canHuTiles(1, waiter.concat([T('man', 5)])), false);
+  assert.ok(!M.optsFor(1, T('man', 5), 0, waiter, 'discard').acts.includes('hu'));
+  S.missing[1] = 'pin';
+  const waiter2 = waiter.slice(0, 11).concat(rep('man', 2, 2));
+  assert.strictEqual(M.canHuTiles(1, waiter2.concat([T('man', 5)])), true);
+  // 四川下家也不能吃
+  const chiHand = [T('man', 2), T('man', 3), ...rep('sou', 5, 3), ...rep('sou', 6, 3), ...rep('man', 7, 3), ...rep('sou', 2, 2)];
+  assert.ok(!M.optsFor(1, T('man', 4), 0, chiHand, 'discard').acts.includes('chi'));
+});
+
+check('MJ-03 刮风下雨三档杠分与已胡不付', () => {
+  const S = sichuanState();
+  assert.strictEqual(JSON.stringify(M.gangDeltas('direct', 1, 0)), JSON.stringify([-2, 2, 0, 0]));
+  assert.strictEqual(JSON.stringify(M.gangDeltas('bent', 0, null)), JSON.stringify([3, -1, -1, -1]));
+  assert.strictEqual(JSON.stringify(M.gangDeltas('concealed', 0, null)), JSON.stringify([6, -2, -2, -2]));
+  S.huSeats = [2]; // 已胡退出者不参与后续杠分支付
+  assert.strictEqual(JSON.stringify(M.gangDeltas('bent', 0, null)), JSON.stringify([2, -1, 0, -1]));
+  assert.strictEqual(JSON.stringify(M.gangDeltas('concealed', 1, null)), JSON.stringify([-2, 4, 0, -2]));
+  M.applyGangScore('bent', 0, null);
+  assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([2, -1, 0, -1]));
+  assert.strictEqual(JSON.stringify(S.gangScores), JSON.stringify([2, -1, 0, -1]));
+  assert.strictEqual(JSON.stringify(S.handDeltas), JSON.stringify([2, -1, 0, -1]));
+});
+
+check('MJ-03 流程：四川直杠即时记账（放杠者付2）', () => {
+  const S = sichuanState();
+  S.phase = 'discarding'; S.turn = 0; S.counts = [14, 13, 13, 13];
+  const filler = [T('sou', 1), T('sou', 3), T('sou', 6), T('sou', 8), T('man', 2), T('man', 4),
+    T('man', 6), T('man', 8), T('sou', 2), T('sou', 4)];
+  M.setDealerHands([
+    [T('man', 5), ...filler, T('sou', 9), T('man', 9), T('sou', 7)],
+    [...rep('man', 5, 3), ...filler],
+    [...filler, T('sou', 3), T('man', 3), T('sou', 5)],
+    [...filler, T('sou', 5), T('man', 7), T('sou', 9)],
+  ]);
+  hostDo({ kind: 'discard', seat: 0, tile: T('man', 5) });
+  assert.ok(S.claim.opts[1].acts.includes('gang'));
+  hostDo({ kind: 'decide', seat: 1, act: 'gang' });
+  assert.strictEqual(S.phase, 'drawing');
+  assert.strictEqual(S.turn, 1);
+  assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([-2, 2, 0, 0]));
+  assert.strictEqual(JSON.stringify(S.gangScores), JSON.stringify([-2, 2, 0, 0]));
+});
+
+check('MJ-03 流程：四川弯杠/暗杠即时记账', () => {
+  // 弯杠：加杠无人抢，未胡三家各付1
+  let S = sichuanState();
+  S.phase = 'discarding'; S.turn = 0; S.dealer = 0; S.counts = [11, 13, 13, 13];
+  S.melds[0] = [{ type: 'peng', tiles: rep('man', 5, 3) }];
+  const waiter = [T('man', 3), T('man', 4), T('sou', 4), T('sou', 5), T('sou', 6),
+    T('sou', 7), T('sou', 8), T('sou', 9), ...rep('sou', 1, 3), ...rep('man', 2, 2)];
+  M.setDealerHands([[T('man', 5), T('sou', 9)], waiter, [], []]);
+  hostDo({ kind: 'jgang', seat: 0, tile: T('man', 5) });
+  hostDo({ kind: 'decide', seat: 1, act: 'pass' });
+  assert.strictEqual(S.melds[0][0].type, 'gang');
+  assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([3, -1, -1, -1]));
+  // 暗杠：未胡三家各付2
+  S = sichuanState();
+  S.phase = 'discarding'; S.turn = 0; S.counts = [14, 13, 13, 13];
+  M.setDealerHands([[...rep('sou', 9, 4), ...rep('man', 1, 3), ...rep('man', 4, 3), ...rep('sou', 2, 3), T('man', 9)], [], [], []]);
+  hostDo({ kind: 'agang', seat: 0, tile: T('sou', 9) });
+  assert.strictEqual(S.phase, 'drawing');
+  assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([6, -2, -2, -2]));
+  assert.strictEqual(JSON.stringify(S.gangScores), JSON.stringify([6, -2, -2, -2]));
+});
+
+check('MJ-03 血战到底：一家胡后继续，三家胡统一结算，已胡不付自摸', () => {
+  const S = sichuanState();
+  S.phase = 'discarding'; S.turn = 0; S.dealer = 0; S.counts = [14, 13, 13, 13];
+  const waiter = [T('man', 3), T('man', 4), T('sou', 4), T('sou', 5), T('sou', 6),
+    T('sou', 7), T('sou', 8), T('sou', 9), ...rep('sou', 1, 3), ...rep('man', 2, 2)];
+  const filler = [T('sou', 1), T('sou', 3), T('sou', 6), T('sou', 8), T('man', 2), T('man', 4),
+    T('man', 6), T('man', 8), T('sou', 2), T('sou', 4), T('sou', 7), T('man', 9), T('sou', 9)];
+  M.setDealerHands([[T('man', 5), ...filler], waiter, WIN_NO_PIN.slice(), WIN_NO_PIN.slice()]);
+  // 座位1荣和万5（鸡胡1番，放铳者付），本局不结束
+  hostDo({ kind: 'discard', seat: 0, tile: T('man', 5) });
+  hostDo({ kind: 'decide', seat: 1, act: 'hu' });
+  assert.strictEqual(S.phase, 'drawing');
+  assert.strictEqual(S.turn, 2);
+  assert.strictEqual(JSON.stringify(S.huSeats), JSON.stringify([1]));
+  assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([-1, 1, 0, 0]));
+  // 已胡者动作被房主拒绝
+  assert.strictEqual(M.hostValidate({ kind: 'discard', seat: 1, tile: T('man', 3) }), null);
+  // 座位2自摸（清一色? 无：万+条两门鸡胡1番），未胡的0/3各付1，已胡的1不付
+  S.phase = 'discarding'; S.turn = 2; S.counts[2] = 14;
+  hostDo({ kind: 'zimo', seat: 2 });
+  assert.strictEqual(S.phase, 'drawing');
+  assert.strictEqual(S.turn, 3);
+  assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([-2, 1, 2, -1]));
+  // 座位3自摸第三家胡，统一结算结束
+  S.phase = 'discarding'; S.turn = 3; S.counts[3] = 14;
+  hostDo({ kind: 'zimo', seat: 3 });
+  assert.strictEqual(S.phase, 'finished');
+  assert.strictEqual(JSON.stringify(S.settlement.winners), JSON.stringify([1, 2, 3]));
+  assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([-3, 1, 2, 0]));
+  assert.strictEqual(S.settlement.deltas.reduce((a, b) => a + b, 0), 0);
+  assert.strictEqual(S.nextDealer, 1); // 庄家未胡，下家坐庄
+});
+
+check('MJ-03 血战摸完流局统一结算，庄家已胡连庄', () => {
+  const S = sichuanState();
+  S.phase = 'drawing'; S.dealer = 0;
+  M.recordBloodHu(0, 4, 'all', '自摸', 0);
+  assert.strictEqual(S.phase, 'drawing');
+  assert.strictEqual(S.turn, 1);
+  M.handle({ kind: 'draw_game' });
+  assert.strictEqual(S.phase, 'finished');
+  assert.strictEqual(JSON.stringify(S.scores), JSON.stringify([12, -4, -4, -4]));
+  assert.strictEqual(S.nextDealer, 0);
+  assert.strictEqual(JSON.stringify(S.settlement.winners), JSON.stringify([0]));
+});
+
 console.log('\n' + passed + ' tests passed');

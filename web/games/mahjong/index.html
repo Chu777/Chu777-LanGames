@@ -45,6 +45,10 @@
   .mj-toggles { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; color: #d6e5dc; margin: 8px 0; }
   .mj-toggles label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; padding: 6px 10px; border: 1px solid rgba(255,255,255,.18); border-radius: 999px; background: rgba(0,0,0,.25); }
   .mj-toggles input { width: 17px; height: 17px; accent-color: #eab308; }
+  .mj-options { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; color: #d6e5dc; margin: 8px 0; }
+  .mj-options label { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid rgba(255,255,255,.18); border-radius: 999px; background: rgba(0,0,0,.25); }
+  .mj-options select { background: rgba(0,0,0,.45); color: #fef3c7; border: 1px solid rgba(255,255,255,.25); border-radius: 8px; padding: 4px 6px; font-size: 13px; }
+  .mj-options select:disabled { opacity: .55; }
   #stats { font-size: 12px; color: #a8c7b5; line-height: 1.6; }
   #conn-banner { position: absolute; left: 50%; top: 2%; transform: translateX(-50%); z-index: 7; background: rgba(153,27,27,.95); color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.5); max-width: 92%; text-align: center; }
   #conn-banner[hidden] { display: none; }
@@ -69,13 +73,27 @@
     <div id='phase' class='muted'></div>
     <div id='msg'></div>
     <div id='seatinfo'></div><div id='waits'></div><div id='stats'></div>
+    <div class='mj-options'>
+      <label>令数
+        <select id='ling-select'>
+          <option value='1' selected>1令（一圈）</option>
+          <option value='2'>2令（两圈）</option>
+        </select>
+      </label>
+      <label>玩法
+        <select id='variant-select'>
+          <option value='guangdong' selected>广东麻将</option>
+          <option value='sichuan'>四川麻将</option>
+        </select>
+      </label>
+    </div>
     <div class='mj-toggles'>
       <label><input type='checkbox' id='sound-toggle' checked>音效</label>
       <label><input type='checkbox' id='autopass-toggle'>自动过</label>
       <label><input type='checkbox' id='trustee-toggle'>托管</label>
     </div>
     <button id='start' type='button' hidden>开局发牌</button>
-    <div class='hint'>满 4 人房主开局。点选手牌上抬，再点一次/向上拖打出（方向键选牌、回车出牌）；他人打牌时 15 秒内可【吃】【碰】【杠】【胡】【过】，点了立刻执行，超时自动过。支持七对、十三幺、抢杠胡，听牌/危险牌（危/安）自动提示，打哪张听牌也会标；自动过（有胡不自动过）、托管、音效开关在上方；胡牌弹出番型与四家结算面板，战绩本地累计。</div>
+    <div class='hint'>满 4 人房主开局；令数/玩法只有房主能改，开局后锁定（1令=四家轮流坐庄一圈，2令=两圈，圈数打满整场结束）。点选手牌上抬，再点一次/向上拖打出（方向键选牌、回车出牌）；他人打牌时 15 秒内可【吃】【碰】【杠】【胡】【过】（四川不能吃），点了立刻执行，超时自动过。广东支持七对、十三幺、抢杠胡；四川无字牌、开局定缺（留缺门不能胡）、刮风下雨杠分即时记账、血战到底胡家退出继续打。听牌/危险牌（危/安）自动提示，打哪张听牌也会标；自动过（有胡不自动过）、托管、音效开关在上方；胡牌弹出番型与四家结算面板，战绩本地累计。</div>
     <div class='legend-title'>牌型</div>
     <div class='legend'><span>萬 万子</span><span>筒 筒子</span><span>索 索子</span><span>東南西北 风牌</span><span>中發白 箭牌</span></div>
   </aside>
