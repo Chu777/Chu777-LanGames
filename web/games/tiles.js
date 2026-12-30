@@ -59,6 +59,9 @@
     d.src = 'tiles/' + svgFile(t);
     d.alt = label(t);
     d.title = label(t);
+    // SVG 牌面透明无底色：DOM 牌先垫象牙白圆角底，再贴图
+    d.style.background = '#fbf8ef';
+    d.style.borderRadius = '4px';
     return d;
   }
 
@@ -67,6 +70,8 @@
     d.className = 'tile back' + (extra ? ' ' + extra : '');
     d.src = 'tiles/Back.svg';
     d.alt = '牌背';
+    d.style.background = '#fbf8ef';
+    d.style.borderRadius = '4px';
     return d;
   }
 
@@ -88,6 +93,14 @@
       ctx.shadowColor = 'rgba(0,0,0,0.45)';
       ctx.shadowBlur = 4;
       ctx.shadowOffsetY = 2;
+      // SVG 牌面透明无底色：先画象牙白圆角矩形底，再贴图。
+      // 所有 Canvas 画牌（手牌/副露/弃牌河/结算/飞牌/牌背）都经此处，逐处覆盖。
+      rrect(ctx, x, y, w, h, Math.max(2, w * 0.14));
+      ctx.fillStyle = '#fbf8ef';
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
       ctx.drawImage(im, x, y, w, h);
       ctx.restore();
       return;

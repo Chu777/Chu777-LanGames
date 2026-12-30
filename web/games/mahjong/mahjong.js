@@ -1236,7 +1236,27 @@
     clearTimeout(autoTimer);
     autoTimer = setTimeout(() => { autoKey = ''; fn(); }, delay);
   }
+  let buttonsSig = null;
+  // 按钮状态签名：只由决定按钮集合的状态组成。签名不变时不重建 DOM，
+  // 避免动画循环每帧重建按钮（入场动画重播、点击目标被换掉）。
+  function buttonsSignature() {
+    const m = mine(), c = S.claim;
+    const parts = [locked() ? 1 : 0, m, S.phase, S.turn, canStart() ? 1 : 0];
+    if (c && !c.resolved && c.pending && c.pending.includes(m) && !c.decisions[m]) {
+      const o = c.opts[m];
+      parts.push('claim', c.discarder, c.tile.s + c.tile.v, S.discards.length,
+        o.acts.join(','), (o.chis || []).map((u) => u.map((t) => t.s + t.v).join('+')).join(';'));
+    }
+    if (S.phase === 'discarding' && S.turn === m && !c && m >= 0) {
+      parts.push('self', S.hand.map((t) => t.s + t.v).join(','),
+        S.melds[m].map((x) => x.type + ':' + (x.tiles || []).map((t) => t.s + t.v).join('+')).join(';'));
+    }
+    return parts.join('|');
+  }
   function renderButtons() {
+    const sig = buttonsSignature();
+    if (sig === buttonsSig) return;
+    buttonsSig = sig;
     const claimBox = $('claim-actions'), selfBox = $('self-actions');
     claimBox.innerHTML = '';
     selfBox.innerHTML = '';
@@ -1401,9 +1421,14 @@
       }
     });
   }
-  // 动画/倒计时刷新：仅牌局进行中重绘（横幅、脉冲、倒计时、思考秒数）
-  if (typeof setInterval !== 'undefined') {
-    setInterval(() => { if (inGame() || actionBanner || flyTiles.length) render(); }, 60);
+  // 动画/倒计时刷新：requestAnimationFrame 60fps，仅牌局进行中重绘
+  //（横幅、脉冲、倒计时、思考秒数）；无 rAF 的环境（单测桩）不启动循环。
+  if (typeof requestAnimationFrame !== 'undefined') {
+    const frameLoop = () => {
+      if (inGame() || actionBanner || flyTiles.length) render();
+      requestAnimationFrame(frameLoop);
+    };
+    requestAnimationFrame(frameLoop);
   }
 
   $('start').addEventListener('click', startGame);
