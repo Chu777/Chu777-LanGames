@@ -685,19 +685,19 @@ check('MJ-04 超时自动选：够3张的最少花色补足，未锁定者房主
   assert.ok(!hands[0].some((t) => t.s === 'man' && t.v === 1));
 });
 
-check('MJ-07 布局：无侧边栏、听牌在手牌上方、罗盘居中做大', () => {
+check('MJ-07/08 布局：无侧边栏、听牌在手牌上方、罗盘真居中', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'games', 'mahjong', 'index.html'), 'utf8');
   assert.ok(!html.includes('<aside>'), '侧边栏已去掉');
   assert.ok(html.includes("id='mj-info'") && html.includes("id='waits'"));
   assert.ok(/#waits \{ position: absolute;[^}]*bottom: 17%/.test(html), '听牌提示锚定手牌上方');
   assert.ok(html.includes('calc((100vh - 72px) * 960 / 800)'), '牌桌按视口高度放大占满');
   const js = fs.readFileSync(path.join(__dirname, '..', 'web', 'games', 'mahjong', 'mahjong.js'), 'utf8');
-  assert.ok(js.includes('const cx = W / 2, cy = 300, R = 92'), '罗盘居中半径92');
-  // 弃牌分区不压罗盘（罗盘 x 388-572, y 208-392）
-  const top = M.discardSlot(2, 17); // 对家第18张（第2行末）
-  assert.ok(top.y + top.h <= 208 + 12, '对家弃牌在罗盘上方');
+  assert.ok(js.includes('const cx = W / 2, cy = 400, R = 62'), '罗盘真居中半径62');
+  // 弃牌分区不压罗盘（罗盘 x 418-542, y 338-462）
+  const top = M.discardSlot(2, 17);
+  assert.ok(top.y + top.h <= 338, '对家弃牌在罗盘上方');
   const bottom = M.discardSlot(0, 0);
-  assert.ok(bottom.y >= 392, '自己弃牌在罗盘下方');
+  assert.ok(bottom.y >= 462, '自己弃牌在罗盘下方');
 });
 
 console.log('\n' + passed + ' tests passed');
