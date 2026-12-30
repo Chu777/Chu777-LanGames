@@ -7,7 +7,16 @@
   const SEAT_NAME = ['东', '南', '西', '北'];
   const PHASE_TEXT = { waiting: '等待开局', drawing: '摸牌中', discarding: '出牌中', claiming: '等待吃碰杠胡', finished: '本局结束' };
   const SERIF = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
-  const HAND = { x: 30, y: 716, step: 46, w: 40, h: 58, gap: 14 };
+  // MJ-02: 固定逻辑尺寸 960x800 等比缩放（CSS 保持宽高比）；移动端手牌放大（64x92，桌面 40x58）。
+  function handLayout(mobile) {
+    return mobile
+      ? { x: 15, y: 680, step: 66, w: 64, h: 92, gap: 8, lift: 12, seatY: 636, meldY: 604 }
+      : { x: 30, y: 716, step: 46, w: 40, h: 58, gap: 14, lift: 20, seatY: 668, meldY: 632 };
+  }
+  function isMobileLayout() {
+    try { return typeof matchMedia !== 'undefined' && matchMedia('(max-width: 760px)').matches; } catch (e) { return false; }
+  }
+  let HAND = handLayout(isMobileLayout());
   const POOL = { x: 250, y: 398, cols: 10, stepX: 46, stepY: 62, w: 40, h: 56 };
   const canvas = document.getElementById('board');
   const ctx = canvas.getContext('2d');
@@ -42,9 +51,23 @@
   let trustee = store.get('trustee', false);
   let stats = store.get('stats', { rounds: 0, wins: 0, zimo: 0, ron: 0, dealtIn: 0, draws: 0, fanTotal: 0, bestFan: 0 });
   let S = fresh();
-  let claimTimer = null, claimTimerFor = null;  // 吃碰杠胡 6 秒超时
+  let claimTimer = null, claimTimerFor = null;  // 吃碰杠胡响应窗口超时（房主端计时）
   let drawTimer = null, drawRetries = 0;        // 摸牌请求 1 秒重试
-  const CLAIM_MS = 6000, DRAW_MS = 1000, DRAW_RETRY_MAX = 3;
+  const CLAIM_MS = 15000, DRAW_MS = 1000, DRAW_RETRY_MAX = 3; // MJ-02 追加项：响应窗口 15 秒
+  // MJ-02: 单输入路径守卫——同一动作（出牌/声明/自摸杠）在短窗口内只处理一次，
+  // 防双击、拖拽后 click、键盘连按、按钮连点、托管定时器重复触发同一动作。
+  function makeInputGuard(windowMs) {
+    let key = '', at = 0;
+    return {
+      claim(k) {
+        const now = Date.now();
+        if (k === key && now - at < (windowMs || 1500)) return false;
+        key = k; at = now; return true;
+      },
+      clear(k) { if (!k || k === key) { key = ''; at = 0; } },
+    };
+  }
+  const inputGuard = makeInputGuard(1500);
 
   function fresh() {
     return {
@@ -102,7 +125,7 @@
   }
   function seatAnchor(seat) {
     const rel = seatRelative(seat, Math.max(0, mine()));
-    return [{ x: 460, y: 700 }, { x: 850, y: 380 }, { x: 460, y: 60 }, { x: 60, y: 380 }][rel];
+    return [{ x: 460, y: HAND.y - 16 }, { x: 850, y: 380 }, { x: 460, y: 60 }, { x: 60, y: 380 }][rel];
   }
   function poolSlot(i) {
     const rows = Math.max(1, Math.ceil((i + 1) / POOL.cols));
@@ -422,7 +445,7 @@
     return w;
   }
 
-  // ---------- 计时器：吃碰杠胡 6 秒超时自动过；摸牌请求 1 秒无牌则重发（最多 3 次） ----------
+  // ---------- 计时器：MJ-02 追加项，吃碰杠胡 15 秒响应窗口，房主端计时、超时自动过；摸牌请求 1 秒无牌则重发（最多 3 次） ----------
   function stopClaimTimer() {
     clearTimeout(claimTimer);
     claimTimer = null;
@@ -435,7 +458,10 @@
     if (claimTimerFor !== c) {
       stopClaimTimer();
       claimTimerFor = c;
-      claimTimer = setTimeout(onClaimTimeout, CLAIM_MS);
+      // MJ-02 追加项：截止时刻由房主在确认事件中下发（claimDeadline），房主按此计时；
+      // 客户端只按同一截止时刻显示倒计时，不各自起表裁定超时。
+      const delay = c.deadline ? Math.max(0, c.deadline - Date.now()) : CLAIM_MS;
+      claimTimer = setTimeout(onClaimTimeout, delay);
     }
   }
   function onClaimTimeout() {
@@ -536,7 +562,7 @@
         beep(520, 0.07);
         if (e.seat === mine()) { removeN(S.hand, tile, 1); S.hasFresh = false; sortHand(); }
         S.phase = 'claiming';
-        S.claim = { kind: 'discard', discarder: e.seat, tile, opts: e.opts || {}, decisions: {}, pending: null, resolved: false };
+        S.claim = { kind: 'discard', discarder: e.seat, tile, opts: e.opts || {}, decisions: {}, pending: null, resolved: false, deadline: e.claimDeadline || null, claimMs: e.claimMs || CLAIM_MS };
         if (!S.claim.opts[e.seat]) S.claim.opts[e.seat] = { acts: [], chis: [] };
         setMsg(seatLabel(e.seat) + '打出 ' + Tiles.label(tile));
         checkClaim();
@@ -586,7 +612,7 @@
         S.counts[e.seat] -= 1;
         if (e.seat === mine()) { removeN(S.hand, t, 1); S.hasFresh = false; sortHand(); }
         S.phase = 'claiming';
-        S.claim = { kind: 'qianggang', discarder: e.seat, tile: t, opts: e.opts || {}, decisions: {}, pending: null, resolved: false };
+        S.claim = { kind: 'qianggang', discarder: e.seat, tile: t, opts: e.opts || {}, decisions: {}, pending: null, resolved: false, deadline: e.claimDeadline || null, claimMs: e.claimMs || CLAIM_MS };
         if (!S.claim.opts[e.seat]) S.claim.opts[e.seat] = { acts: [], chis: [] };
         setMsg(seatLabel(e.seat) + '加杠 ' + Tiles.label(t) + '，等待抢杠胡');
         checkClaim();
@@ -594,6 +620,7 @@
       }
       case 'reject': {
         pendingAgangTile = null;
+        inputGuard.clear();
         setMsg('操作不合法，已被房主拒绝');
         break;
       }
@@ -705,7 +732,7 @@
       if (countOf(shadow, e.tile) < 1) return null;
       removeN(shadow, e.tile, 1);
       const tile = { s: e.tile.s, v: e.tile.v };
-      return { kind: 'discard', seat, tile, opts: allOpts(tile, seat, 'discard') };
+      return { kind: 'discard', seat, tile, opts: allOpts(tile, seat, 'discard'), claimMs: CLAIM_MS, claimDeadline: Date.now() + CLAIM_MS }; // MJ-02 追加项：房主定 15 秒截止
     }
     if (e.kind === 'decide') {
       const c = S.claim;
@@ -750,7 +777,7 @@
       if (!m || countOf(shadow, e.tile) < 1) return null;
       removeN(shadow, e.tile, 1);
       const tile = { s: e.tile.s, v: e.tile.v };
-      return { kind: 'jgang_claim', seat, tile, opts: allOpts(tile, seat, 'qianggang') };
+      return { kind: 'jgang_claim', seat, tile, opts: allOpts(tile, seat, 'qianggang'), claimMs: CLAIM_MS, claimDeadline: Date.now() + CLAIM_MS }; // MJ-02 追加项：抢杠胡窗口同为房主 15 秒
     }
     return null;
   }
@@ -841,6 +868,8 @@
   function decide(act, use) {
     const c = S.claim;
     if (!c || c.resolved || c.decisions[mine()]) return;
+    // MJ-02: 同一声明窗口只接受本端一次决定，连点/改点不重复发送；点了即发送，裁定不等超时。
+    if (!inputGuard.claim(['decide', mine(), c.kind, c.discarder, c.tile.s + c.tile.v, S.discards.length].join(':'))) return;
     const ev = { kind: 'decide', seat: mine(), act };
     if (act === 'chi') ev.use = use.map((t) => ({ s: t.s, v: t.v }));
     sendAction(ev);
@@ -848,14 +877,18 @@
 
   function selfAction(kind, t) {
     // 暗杠/加杠牌面只随请求私发房主校验；暗杠确认事件不带牌面。
+    if (!inputGuard.claim(['self', kind, mine(), S.turn, S.wall, S.hand.length, t.s + t.v].join(':'))) return;
     sendAction({ kind, seat: mine(), tile: { s: t.s, v: t.v } });
   }
   function zimo() {
+    if (!inputGuard.claim(['self', 'zimo', mine(), S.turn, S.wall, S.hand.length].join(':'))) return;
     sendAction({ kind: 'zimo', seat: mine() });
   }
   function discardAt(idx) {
     const t = S.hand[idx];
     if (!t || S.phase !== 'discarding' || S.turn !== mine() || S.claim) return;
+    // MJ-02: 所有出牌入口（点选再点/上拖/键盘/托管）汇到此处，同一回合同一张牌只打出一次。
+    if (!inputGuard.claim(['discard', mine(), S.turn, S.wall, S.discards.length, S.hand.length, t.s + t.v].join(':'))) return;
     sendAction({ kind: 'discard', seat: mine(), tile: { s: t.s, v: t.v } });
   }
 
@@ -953,7 +986,7 @@
   }
   function drawSeat(s, rel) {
     const Z = {
-      0: { lx: 30, ly: 668, lw: 340, mx: 30, my: 632, mmax: 690, mw: 22, mh: 28, mstep: 25, mrow: 32 },
+      0: { lx: 30, ly: HAND.seatY, lw: 340, mx: 30, my: HAND.meldY, mmax: 690, mw: 22, mh: 28, mstep: 25, mrow: 32 },
       2: { lx: 310, ly: 12, lw: 340, mx: 310, my: 86, mmax: 650, mw: 20, mh: 26, mstep: 23, mrow: 30 },
       1: { lx: 742, ly: 150, lw: 200, mx: 742, my: 196, mmax: 942, mw: 20, mh: 26, mstep: 23, mrow: 30 },
       3: { lx: 18, ly: 150, lw: 200, mx: 18, my: 196, mmax: 218, mw: 20, mh: 26, mstep: 23, mrow: 30 },
@@ -1046,12 +1079,15 @@
       ctx.closePath(); ctx.fill();
       ctx.restore();
     }
-    // 吃碰杠胡倒计时条（6 秒）
+    // 吃碰杠胡倒计时条（MJ-02 追加项：15 秒，房主下发截止时刻，客户端只显示）
     if (S.claim && !S.claim.resolved) {
       const key = S.claim.discarder + ':' + S.claim.tile.s + S.claim.tile.v + ':' + S.discards.length;
       if (key !== claimSeenKey) { claimSeenKey = key; claimSeenAt = Date.now(); }
-      const left = Math.max(0, CLAIM_MS - (Date.now() - claimSeenAt));
-      const ratio = left / CLAIM_MS;
+      const total = S.claim.claimMs || CLAIM_MS;
+      const left = S.claim.deadline
+        ? Math.max(0, Math.min(total, S.claim.deadline - Date.now()))
+        : Math.max(0, total - (Date.now() - claimSeenAt));
+      const ratio = left / total;
       roundRect(POOL.x, POOL.y - 34, 220, 8, 4);
       ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
       roundRect(POOL.x, POOL.y - 34, 220 * ratio, 8, 4);
@@ -1141,7 +1177,7 @@
     const n = S.hand.length;
     const myTurn = S.phase === 'discarding' && S.turn === mine() && !S.claim;
     S.hand.forEach((t, i) => {
-      const lift = i === selectedIdx && myTurn ? 20 : i === hoverIdx && myTurn ? 10 : 0;
+      const lift = i === selectedIdx && myTurn ? HAND.lift : i === hoverIdx && myTurn ? HAND.lift / 2 : 0;
       const x = handXAt(i, n), y = HAND.y - lift;
       Tiles.draw(ctx, t, x, y, HAND.w, HAND.h);
       if (i === selectedIdx && myTurn) {
@@ -1165,7 +1201,7 @@
       ctx.font = 'bold 13px ' + SERIF;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(selectedIdx >= 0 ? '再点一次 / 双击 / 上拖打出' : '点选一张手牌', 560, 689);
+      ctx.fillText(selectedIdx >= 0 ? '再点一次 / 上拖打出' : '点选一张手牌', 560, HAND.y - 27);
     }
   }
   function drawFly() {
@@ -1199,7 +1235,7 @@
     const b = document.createElement('button');
     b.className = 'mj-btn' + (cls ? ' ' + cls : '');
     b.textContent = text;
-    b.addEventListener('click', fn);
+    b.addEventListener('click', () => { if (b.disabled) return; b.disabled = true; fn(); });
     container.append(b);
   }
   function mkChiBtn(container, tile, use, fn) {
@@ -1210,7 +1246,7 @@
     lab.textContent = '【吃】';
     b.append(lab);
     [use[0], use[1], tile].sort(cmpTile).forEach((t) => b.append(Tiles.el(t, 'mj-chi-tile')));
-    b.addEventListener('click', fn);
+    b.addEventListener('click', () => { if (b.disabled) return; b.disabled = true; fn(); });
     container.append(b);
   }
   // 自动过 / 托管：纯本端代点（有胡不自动过；托管自摸优先、否则打最安全牌）
@@ -1385,8 +1421,18 @@
   function canDiscardNow() {
     return !locked() && S.phase === 'discarding' && S.turn === mine() && !S.claim;
   }
-  canvas.addEventListener('click', (ev) => {
+  // MJ-02: 画布只走 pointer 一条输入路径（不再叠加 click/dblclick，避免同一次点按被处理两次）；
+  // 点选上抬、再点同一张打出、上拖打出都在 pointerup 里判定，最终汇入 discardAt 守卫。
+  canvas.addEventListener('pointerdown', (ev) => {
     if (!canDiscardNow()) return;
+    const idx = handIdxAt(ev);
+    dragStart = { idx, y: ev.clientY };
+  });
+  canvas.addEventListener('pointerup', (ev) => {
+    if (!dragStart) return;
+    const d = dragStart; dragStart = null;
+    if (!canDiscardNow()) return;
+    if (d.idx >= 0 && d.y - ev.clientY > 42) { selectedIdx = -1; discardAt(d.idx); return; }
     const idx = handIdxAt(ev);
     if (idx < 0) { selectedIdx = -1; render(); return; }
     if (idx === selectedIdx) { selectedIdx = -1; discardAt(idx); return; }
@@ -1394,21 +1440,7 @@
     beep(700, 0.05);
     render();
   });
-  canvas.addEventListener('dblclick', (ev) => {
-    if (!canDiscardNow()) return;
-    const idx = handIdxAt(ev);
-    if (idx >= 0) { selectedIdx = -1; discardAt(idx); }
-  });
-  canvas.addEventListener('pointerdown', (ev) => {
-    if (!canDiscardNow()) return;
-    const idx = handIdxAt(ev);
-    if (idx >= 0) dragStart = { idx, y: ev.clientY };
-  });
-  canvas.addEventListener('pointerup', (ev) => {
-    if (!dragStart) return;
-    const d = dragStart; dragStart = null;
-    if (canDiscardNow() && d.y - ev.clientY > 42) { selectedIdx = -1; discardAt(d.idx); }
-  });
+  canvas.addEventListener('pointercancel', () => { dragStart = null; });
   if (typeof document !== 'undefined' && document.addEventListener) {
     document.addEventListener('keydown', (ev) => {
       if (!canDiscardNow()) return;
@@ -1431,6 +1463,9 @@
     requestAnimationFrame(frameLoop);
   }
 
+  if (typeof addEventListener !== 'undefined') {
+    addEventListener('resize', () => { HAND = handLayout(isMobileLayout()); render(); });
+  }
   $('start').addEventListener('click', startGame);
   [['sound-toggle', () => soundOn, (v) => { soundOn = v; store.set('sound', v); }],
    ['autopass-toggle', () => autoPass, (v) => { autoPass = v; store.set('autopass', v); render(); }],
@@ -1473,7 +1508,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       isWinTiles, waitsFor, scoreWin, claimDecisionOk, optsFor, hostValidate, hostProcess, handle, finishRound, fresh,
-      seatRelative, settlementRows, animPos, dangerLevel, tenpaiDiscards, pickAutoDiscard, applyStats,
+      seatRelative, settlementRows, animPos, dangerLevel, tenpaiDiscards, pickAutoDiscard, applyStats, CLAIM_MS, handLayout, makeInputGuard,
       getState: () => S, setState: (s) => { S = s; },
       getDealerHands: () => dealerHands, setDealerHands: (h) => { dealerHands = h; },
       setMe: (id, members) => { meId = id; roomMembers = members || []; },
