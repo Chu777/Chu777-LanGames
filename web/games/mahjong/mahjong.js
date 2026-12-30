@@ -21,9 +21,9 @@
   let HAND = handLayout(isMobileLayout());
   // MJ-04总包: 弃牌放各自桌前（按相对座位分区，不再放中间牌堆）
   const DISCARD_ZONE = {
-    0: { x: 330, y: 468, cols: 9, stepX: 34, stepY: 46, w: 31, h: 43 },
+    0: { x: 330, y: 452, cols: 9, stepX: 34, stepY: 46, w: 31, h: 43 },
     1: { x: 752, y: 268, cols: 4, stepX: 34, stepY: 46, w: 31, h: 43 },
-    2: { x: 330, y: 168, cols: 9, stepX: 34, stepY: 46, w: 31, h: 43 },
+    2: { x: 330, y: 128, cols: 9, stepX: 34, stepY: 46, w: 31, h: 43 },
     3: { x: 72, y: 268, cols: 4, stepX: 34, stepY: 46, w: 31, h: 43 },
   };
   const canvas = document.getElementById('board');
@@ -1227,39 +1227,42 @@
     });
   }
   function drawCenter() {
-    const cx = W / 2, cy = 300;
-    // 中央罗盘：四家方位、庄家、剩余牌数、当前回合方向
+    // MJ-07: 罗盘做大居中——方位、剩余牌数、庄家、回合高亮
+    const cx = W / 2, cy = 300, R = 92;
     ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, 62, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(0,0,0,0.38)'; ctx.fill();
-    ctx.strokeStyle = 'rgba(253,230,138,0.35)'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.beginPath(); ctx.arc(cx, cy, 48, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.42)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(253,230,138,0.45)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, R - 20, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1.5; ctx.stroke();
     const m = Math.max(0, mine());
-    const pos = [[0, 40], [40, 0], [0, -40], [-40, 0]]; // 下右上左
+    const pos = [[0, 58], [58, 0], [0, -58], [-58, 0]]; // 下右上左
     for (let rel = 0; rel < 4; rel++) {
       const seat = (m + rel) % 4;
-      const active = inGame() && S.turn === seat;
-      ctx.beginPath(); ctx.arc(cx + pos[rel][0], cy + pos[rel][1], active ? 15 : 12, 0, Math.PI * 2);
+      const active = inGame() && S.turn === seat && S.phase !== 'huan3' && S.phase !== 'dingque';
+      ctx.beginPath(); ctx.arc(cx + pos[rel][0], cy + pos[rel][1], active ? 22 : 17, 0, Math.PI * 2);
       ctx.fillStyle = active ? '#eab308' : 'rgba(255,255,255,0.10)'; ctx.fill();
+      if (active) { ctx.strokeStyle = '#fde68a'; ctx.lineWidth = 3; ctx.stroke(); }
       ctx.fillStyle = active ? '#422006' : '#d6e5dc';
-      ctx.font = 'bold 14px ' + SERIF; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = 'bold 20px ' + SERIF; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(SEAT_NAME[seat], cx + pos[rel][0], cy + pos[rel][1] + 1);
       if (S.seats.length && seat === S.dealer) {
-        ctx.fillStyle = '#f87171'; ctx.font = 'bold 10px ' + SERIF;
-        ctx.fillText('庄', cx + pos[rel][0] + 14, cy + pos[rel][1] - 12);
+        ctx.beginPath(); ctx.arc(cx + pos[rel][0] + 20, cy + pos[rel][1] - 18, 11, 0, Math.PI * 2);
+        ctx.fillStyle = '#dc2626'; ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 13px ' + SERIF;
+        ctx.fillText('庄', cx + pos[rel][0] + 20, cy + pos[rel][1] - 17);
       }
     }
-    ctx.fillStyle = '#fde68a'; ctx.font = 'bold 20px ' + SERIF; ctx.textAlign = 'center';
-    ctx.fillText(String(S.wall), cx, cy - 8);
-    ctx.fillStyle = '#a8c7b5'; ctx.font = '11px ' + SERIF;
-    ctx.fillText('剩余牌', cx, cy + 10);
-    if (inGame()) {
+    ctx.fillStyle = '#fde68a'; ctx.font = 'bold 34px ' + SERIF; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(S.wall), cx, cy - 14);
+    ctx.fillStyle = '#a8c7b5'; ctx.font = '14px ' + SERIF;
+    ctx.fillText('剩余牌', cx, cy + 14);
+    if (inGame() && S.phase !== 'huan3' && S.phase !== 'dingque') {
       const key = S.phase + ':' + S.turn + ':' + S.discards.length + ':' + S.wall;
       if (key !== turnSeenKey) { turnSeenKey = key; turnSeenAt = Date.now(); }
       const sec = Math.floor((Date.now() - turnSeenAt) / 1000);
-      ctx.fillStyle = sec >= 15 ? '#fca5a5' : '#d6e5dc'; ctx.font = '11px ' + SERIF;
-      ctx.fillText(SEAT_NAME[S.turn] + '家思考 ' + sec + 's', cx, cy + 26);
+      ctx.fillStyle = sec >= 15 ? '#fca5a5' : '#d6e5dc'; ctx.font = '13px ' + SERIF;
+      ctx.fillText(SEAT_NAME[S.turn] + '家思考 ' + sec + 's', cx, cy + 36);
     }
     ctx.restore();
   }
@@ -1350,13 +1353,13 @@
         ? Math.max(0, Math.min(total, S.claim.deadline - Date.now()))
         : Math.max(0, total - (Date.now() - claimSeenAt));
       const ratio = left / total;
-      roundRect(250, 364, 220, 8, 4);
+      roundRect(370, 408, 220, 8, 4);
       ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
-      roundRect(250, 364, 220 * ratio, 8, 4);
+      roundRect(370, 408, 220 * ratio, 8, 4);
       ctx.fillStyle = ratio < 0.3 ? '#f87171' : '#facc15'; ctx.fill();
       ctx.fillStyle = '#fde68a'; ctx.font = 'bold 12px ' + SERIF;
       ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText('声明倒计时 ' + (left / 1000).toFixed(1) + 's', 478, 368);
+      ctx.fillText('声明倒计时 ' + (left / 1000).toFixed(1) + 's', 598, 412);
     }
   }
   function drawReveal() {

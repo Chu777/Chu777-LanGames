@@ -6,7 +6,16 @@
   body { background: radial-gradient(ellipse at 50% 30%, #17503a 0%, #113824 55%, #0f2d1d 100%); min-height: 100vh; }
   header { background: rgba(15, 45, 29, 0.6); border-bottom-color: rgba(255, 255, 255, 0.08); }
   /* MJ-02: 牌桌固定逻辑尺寸 960x800，舞台按宽高比等比缩放，高度受限时宽度同步收窄，不变形不错位 */
-  .mj-stage { position: relative; width: min(100%, calc(78vh * 960 / 800)); margin: 0 auto; aspect-ratio: 960 / 800; container-type: inline-size; }
+  .wrap { grid-template-columns: 1fr; max-width: none; padding: 8px; }
+  /* MJ-07: 去侧边栏，牌桌占满（宽高双约束等比放大） */
+  .mj-stage { position: relative; width: min(100%, calc((100vh - 72px) * 960 / 800)); margin: 0 auto; aspect-ratio: 960 / 800; container-type: inline-size; }
+  #mj-info { position: absolute; left: 1.5%; top: 1.2%; z-index: 6; max-width: 72%; pointer-events: none;
+    background: rgba(10,32,22,.72); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; padding: 6px 12px; }
+  #mj-info #start { pointer-events: auto; }
+  /* MJ-07: 听牌提示在手牌上方左侧，操作区在右侧，互不遮挡 */
+  #waits { position: absolute; left: 1.5%; bottom: 17%; z-index: 6; max-width: 58%; pointer-events: none;
+    background: rgba(10,32,22,.78); border-radius: 999px; padding: 4px 14px; }
+  #waits:empty { display: none; }
   canvas#board { display: block; width: 100%; height: 100%; max-width: none; max-height: none; touch-action: none; -webkit-tap-highlight-color: transparent;
     background: #113824; border-color: rgba(255, 255, 255, 0.1);
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5), inset 0 0 60px rgba(0, 0, 0, 0.35);
@@ -15,10 +24,6 @@
   #mj-actions { position: absolute; right: 1.5%; bottom: 17%; z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 74%; pointer-events: none; }
   #claim-actions, #self-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; pointer-events: auto; }
   #claim-actions:empty, #self-actions:empty { display: none; }
-  aside {
-    background: rgba(15, 45, 29, 0.55); border-color: rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  }
   #phase { color: #fde68a; font-weight: 600; }
   #msg { color: #d6e5dc; font-size: 13px; min-height: 1.4em; }
   #waits { color: #fde68a; font-size: 13px; font-weight: 600; min-height: 1.4em; }
@@ -56,7 +61,7 @@
     .wrap { flex-direction: column; }
     .mj-stage { width: 100%; }
     #mj-actions { bottom: 21%; max-width: 96%; }
-    aside { width: auto; }
+    #waits { bottom: 21%; max-width: 96%; }
     .mj-btn { padding: 14px 22px; font-size: 19px; min-height: 52px; }
     .mj-act-pass { padding: 12px 18px; font-size: 16px; }
   }
@@ -67,18 +72,16 @@
   <div class='mj-stage'>
     <canvas id='board' width='960' height='800'></canvas>
     <div id='conn-banner' hidden></div>
+    <div id='mj-info'>
+      <div id='phase' class='muted'></div>
+      <div id='msg'></div>
+      <div id='seatinfo'></div><div id='stats'></div>
+      <div class='mj-options'><span id='room-options'>本房选项创建时定死</span></div>
+      <button id='start' type='button' hidden>开局发牌</button>
+    </div>
+    <div id='waits'></div>
     <div id='mj-actions'><div id='claim-actions'></div><div id='self-actions'></div></div>
   </div>
-  <aside>
-    <div id='phase' class='muted'></div>
-    <div id='msg'></div>
-    <div id='seatinfo'></div><div id='waits'></div><div id='stats'></div>
-    <div class='mj-options'><span id='room-options'>本房选项创建时定死</span></div>
-    <button id='start' type='button' hidden>开局发牌</button>
-    <div class='hint'>满 4 人房主开局；玩法/令数在创建房间时选定、房间里不能改（1令=四家轮流坐庄一圈，2令=两圈，圈数打满整场结束）。四川开局先换三张再定缺。点选手牌上抬，再点一次/向上拖打出（方向键选牌、回车出牌）；他人打牌时 15 秒内可【吃】【碰】【杠】【胡】【过】（四川不能吃），点了立刻执行，超时自动过。广东支持七对、十三幺、抢杠胡；四川无字牌、开局定缺（留缺门不能胡）、刮风下雨杠分即时记账、血战到底胡家退出继续打。听牌/危险牌（危/安）自动提示，打哪张听牌也会标；每家弃牌放各自桌前；胡牌弹出番型与四家结算面板，战绩本地累计。</div>
-    <div class='legend-title'>牌型</div>
-    <div class='legend'><span>萬 万子</span><span>筒 筒子</span><span>索 索子</span><span>東南西北 风牌</span><span>中發白 箭牌</span></div>
-  </aside>
 </div>
 <script src='../../sdk.js'></script>
 <script src='../tiles.js'></script>
