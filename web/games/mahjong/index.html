@@ -15,6 +15,9 @@
   }
   #phase { color: #fde68a; font-weight: 600; }
   #msg { color: #d6e5dc; font-size: 13px; min-height: 1.4em; }
+  #waits { color: #fde68a; font-size: 13px; font-weight: 600; min-height: 1.4em; }
+  .mj-chi { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+  .mj-chi-tile { width: 26px; height: 36px; }
   #seatinfo { font-size: 12px; color: #a8c7b5; line-height: 1.6; }
   .hint { font-size: 12px; color: #a8c7b5; line-height: 1.7; }
   .legend-title { font-size: 12px; color: #a8c7b5; }
@@ -24,39 +27,19 @@
   .mj-btn:hover { background: rgba(234,179,8,0.25); }
   #start { margin-top: 8px; padding: 8px 14px; border-radius: 8px; border: 1px solid #eab308; background: rgba(234,179,8,0.2); color: #fde68a; cursor: pointer; }
   #start[hidden] { display: none; }
-  .table-box { position: relative; display: inline-block; line-height: 0; }
-  .table-box canvas { display: block; }
-  #action-overlay { position: absolute; left: 39%; bottom: 18%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 15px 21px 18px; border-radius: 21px; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.12); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); line-height: normal; white-space: nowrap; z-index: 2; }
-  #action-overlay[hidden] { display: none; }
-  #claim-actions, #self-actions, #chi-picker { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
-  #chi-picker:empty, #chi-picker[hidden] { display: none; }
-  .mj-chi-choice { display: flex; gap: 4px; padding: 9px 12px; border-radius: 14px; border: 1px solid rgba(253, 230, 138, 0.5); background: rgba(0, 0, 0, 0.35); cursor: pointer; }
-  .mj-chi-choice:hover { background: rgba(234, 179, 8, 0.3); }
-  .mj-chi-choice canvas { display: block; }
-  #claim-actions:empty, #self-actions:empty { display: none; }
-  #action-overlay .mj-btn { margin: 0; height: 62px; min-width: 96px; padding: 0 27px; font-size: 26px; font-weight: 600; border-radius: 15px; border: 1px solid rgba(253, 230, 138, 0.5); background: rgba(234, 179, 8, 0.18); color: #fef3c7; }
-  #action-overlay .mj-btn:hover { background: rgba(234, 179, 8, 0.4); }
-  .mj-countdown { width: 100%; height: 9px; border-radius: 5px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
-  .mj-countdown-fill { height: 100%; width: 100%; background: #eab308; transform-origin: left center; animation-name: mjShrink; animation-timing-function: linear; animation-fill-mode: forwards; }
-  @keyframes mjShrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 </style></head>
 <body>
 <header><a href='/'>&larr; 返回大厅</a><span id='status' class='muted'>未开局</span></header>
 <div class='wrap'>
-  <div class='table-box'>
-    <canvas id='board' width='960' height='640'></canvas>
-    <div id='action-overlay' hidden>
-      <div id='claim-actions'></div>
-      <div id='self-actions'></div>
-      <div id='chi-picker' hidden></div>
-    </div>
-  </div>
+  <canvas id='board' width='960' height='800'></canvas>
   <aside>
     <div id='phase' class='muted'></div>
     <div id='msg'></div>
-    <div id='seatinfo'></div>
+    <div id='seatinfo'></div><div id='waits'></div>
     <button id='start' type='button' hidden>开局发牌</button>
-    <div class='hint'>满 4 人入座后，房主点击“开局发牌”。手牌仅自己可见，弃牌、副露全员可见；所有动作由房主核对轮次与手牌后才生效。出牌时点击自己手牌即可打出；他人打牌时出现吃、碰、杠、胡、过按钮。支持七对、十三幺（须门清）与抢杠胡；局末按番结算分数，庄家轮换、胡牌或流局连庄，房主点击“下一局”继续。</div>
+    <div class='hint'>满 4 人房主开局。点手牌打出，他人打牌时可【吃】【碰】【杠】【胡】【过】。支持七对、十三幺、抢杠胡，听牌自动提示；按番结算，庄家轮换、连庄。</div>
+    <div id='claim-actions'></div>
+    <div id='self-actions'></div>
     <div class='legend-title'>牌型</div>
     <div class='legend'><span>萬 万子</span><span>筒 筒子</span><span>索 索子</span><span>東南西北 风牌</span><span>中發白 箭牌</span></div>
   </aside>

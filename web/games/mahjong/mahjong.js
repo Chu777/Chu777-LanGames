@@ -1,14 +1,14 @@
 /* 四人麻将（联机）：满 4 人入座才可开局，座位按房间成员顺序。房主（座位 0）权威：持有牌墙与四家影子手牌，所有动作（弃牌/吃碰杠胡/自摸/暗杠/加杠）先私发房主，房主核对轮次与真实手牌后才广播确认事件，各端只应用确认事件。吃碰杠胡按 胡 > 碰/杠 > 吃 裁定；加杠先开抢杠胡窗口，无人抢才补牌。胡牌含标准 3n+2、七对、十三幺（后两者须门清）。局末按番结算分数，庄家轮换/连庄。手牌自动理牌：万、条、筒、字，按点数升序，新摸的牌放最右侧。 */
 (function () {
   'use strict';
-  const W = 960, H = 640;
+  const W = 960, H = 800;
   const SUIT_ORDER = { man: 0, sou: 1, pin: 2, wind: 3, dragon: 4 };
   const SUIT_BASE = { man: 0, sou: 9, pin: 18, wind: 27, dragon: 31 };
   const SEAT_NAME = ['东', '南', '西', '北'];
   const PHASE_TEXT = { waiting: '等待开局', drawing: '摸牌中', discarding: '出牌中', claiming: '等待吃碰杠胡', finished: '本局结束' };
   const SERIF = '"PingFang SC", "Microsoft YaHei", Inter, sans-serif';
-  const HAND = { x: 30, y: 540, step: 52, w: 48, h: 72, gap: 16 };
-  const POOL = { x: 250, y: 196, cols: 15, stepX: 32, stepY: 42, w: 28, h: 38 };
+  const HAND = { x: 30, y: 716, step: 46, w: 40, h: 58, gap: 14 };
+  const POOL = { x: 250, y: 182, cols: 10, stepX: 46, stepY: 62, w: 40, h: 56 };
   const canvas = document.getElementById('board');
   const ctx = canvas.getContext('2d');
   const bus = GameBus.fromLocation('mahjong');
@@ -22,10 +22,11 @@
   let inDraw = false;
   let drawReqPending = false;
   let msg = '';
+  let hoverIdx = -1;
   let S = fresh();
-  let claimTimer = null, claimTimerFor = null, claimStartedAt = 0;  // 吃碰杠胡 15 秒超时
+  let claimTimer = null, claimTimerFor = null;  // 吃碰杠胡 6 秒超时
   let drawTimer = null, drawRetries = 0;        // 摸牌请求 1 秒重试
-  const CLAIM_MS = 15000, DRAW_MS = 1000, DRAW_RETRY_MAX = 3;
+  const CLAIM_MS = 6000, DRAW_MS = 1000, DRAW_RETRY_MAX = 3;
 
   function fresh() {
     return {
@@ -115,6 +116,22 @@
     return false;
   }
 
+  // 听牌提示：当前手牌（3n+1 张）加上哪张能胡。
+  function waitsFor(tiles, meldCount) {
+    const out = [];
+    if (!Array.isArray(tiles) || tiles.length !== 3 * (4 - meldCount) + 1) return out;
+    const c = countsOf(tiles);
+    const suits = [['man', 9], ['sou', 9], ['pin', 9], ['wind', 4], ['dragon', 3]];
+    suits.forEach(([su, max]) => {
+      for (let v = 1; v <= max; v++) {
+        const t = { s: su, v };
+        if (c[tidx(t)] >= 4) continue;
+        if (isWinTiles(tiles.concat([t]), meldCount)) out.push(t);
+      }
+    });
+    return out;
+  }
+
   // ---------- 番种计分（基础版）：十三幺 8、七对 4、清一色 4、混一色 3、碰碰胡 3；无番种为鸡胡 1 番 ----------
   function fanResult(items) {
     return { items: items.map(([name, fan]) => ({ name, fan })), total: items.reduce((a, x) => a + x[1], 0) };
@@ -145,7 +162,8 @@
     const numSuits = [...suits].filter((s) => s === 'man' || s === 'sou' || s === 'pin');
     const honors = suits.has('wind') || suits.has('dragon');
     const items = [];
-    if (known && numSuits.length === 1 && !honors) items.push(['清一色', 4]);
+    if (known && numSuits.length === 0 && honors) items.push(['字一色', 8]);
+    else if (known && numSuits.length === 1 && !honors) items.push(['清一色', 4]);
     else if (known && numSuits.length === 1 && honors) items.push(['混一色', 3]);
     if (melds.every((m) => m.type !== 'chi') && allTriplets(c)) items.push(['碰碰胡', 3]);
     if (!items.length) items.push(['鸡胡', 1]);
@@ -181,7 +199,7 @@
     if (kind === 'qianggang') return { acts, chis };
     if (!passed && n >= 3) acts.push('gang');
     if (!passed && n >= 2) acts.push('peng');
-    if ((from + 3) % 4 === seat) {
+    if ((from + 1) % 4 === seat) {
       chis = chiUses(tile, hand);
       if (chis.length) acts.push('chi');
     }
@@ -232,7 +250,7 @@
         && S.counts[seat] >= need && copiesOk(x.use.concat([tile]));
     }
     if (x.act === 'chi') {
-      return seat === (c.discarder + 3) % 4 && validChiShape(tile, x.use)
+      return seat === (c.discarder + 1) % 4 && validChiShape(tile, x.use)
         && S.counts[seat] >= 2 && copiesOk(x.use);
     }
     return false;
@@ -289,7 +307,7 @@
     return w;
   }
 
-  // ---------- 计时器：吃碰杠胡 15 秒超时自动过；摸牌请求 1 秒无牌则重发（最多 3 次） ----------
+  // ---------- 计时器：吃碰杠胡 6 秒超时自动过；摸牌请求 1 秒无牌则重发（最多 3 次） ----------
   function stopClaimTimer() {
     clearTimeout(claimTimer);
     claimTimer = null;
@@ -302,7 +320,6 @@
     if (claimTimerFor !== c) {
       stopClaimTimer();
       claimTimerFor = c;
-      claimStartedAt = Date.now();
       claimTimer = setTimeout(onClaimTimeout, CLAIM_MS);
     }
   }
@@ -490,7 +507,7 @@
       }
     }
     if (!winner) {
-      const s = (d + 3) % 4;
+      const s = (d + 1) % 4;
       if (valid(s) === 'chi') { winner = s; act = 'chi'; use = c.decisions[s].use; }
     }
     S.claim = null;
@@ -580,7 +597,7 @@
         return { kind: 'decide', seat, act: e.act, use: Array.from({ length: need }, () => ({ s: tile.s, v: tile.v })) };
       }
       if (e.act === 'chi') {
-        if (seat !== (c.discarder + 3) % 4 || !validChiShape(tile, e.use)) return null;
+        if (seat !== (c.discarder + 1) % 4 || !validChiShape(tile, e.use)) return null;
         if (countOf(shadow, e.use[0]) < 1 || countOf(shadow, e.use[1]) < 1) return null;
         if (sameTile(e.use[0], e.use[1]) && countOf(shadow, e.use[0]) < 2) return null;
         return { kind: 'decide', seat, act: 'chi', use: e.use.map((t) => ({ s: t.s, v: t.v })) };
@@ -724,6 +741,8 @@
     ctx.closePath();
   }
   function drawBack(x, y, w, h) {
+    Tiles.draw(ctx, null, x, y, w, h);
+    if (Tiles.svgFile) return;
     roundRect(x, y, w, h, Math.max(2, w * 0.16));
     ctx.fillStyle = '#1e5b3f';
     ctx.fill();
@@ -766,7 +785,7 @@
   }
   function drawSeat(s, rel) {
     const Z = {
-      0: { lx: 30, ly: 500, lw: 330, mx: 30, my: 466, mmax: 690, mw: 24, mh: 32, mstep: 27, mrow: 36, back: false },
+      0: { lx: 30, ly: 678, lw: 330, mx: 30, my: 640, mmax: 690, mw: 22, mh: 28, mstep: 25, mrow: 32, back: false },
       2: { lx: 250, ly: 14, lw: 330, mx: 250, my: 44, mmax: 710, mw: 20, mh: 26, mstep: 23, mrow: 30, back: true },
       1: { lx: 740, ly: 178, lw: 200, mx: 740, my: 212, mmax: 940, mw: 20, mh: 26, mstep: 23, mrow: 30, back: false },
       3: { lx: 20, ly: 178, lw: 200, mx: 20, my: 212, mmax: 220, mw: 20, mh: 26, mstep: 23, mrow: 30, back: false },
@@ -793,7 +812,7 @@
     drawMeldBlock(S.melds[s], Z.mx, Z.my, Z.mmax, Z.mw, Z.mh, Z.mstep, Z.mrow);
     if (Z.back) {
       const n = Math.min(S.counts[s], 14);
-      for (let i = 0; i < n; i++) drawBack(250 + i * 20, 80, 18, 24);
+      for (let i = 0; i < n; i++) drawBack(250 + i * 18, 80, 16, 22);
     }
   }
   function drawPool() {
@@ -825,21 +844,21 @@
     ctx.font = 'bold 13px ' + SERIF;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('亮牌：' + SEAT_NAME[S.reveal.seat] + '家' + (S.reveal.fan ? ' · ' + fanText(S.reveal.fan) : ''), POOL.x, 396);
-    S.reveal.tiles.forEach((t, i) => Tiles.draw(ctx, t, POOL.x + i * 30, 406, 28, 36));
+    ctx.fillText('亮牌：' + SEAT_NAME[S.reveal.seat] + '家' + (S.reveal.fan ? ' · ' + fanText(S.reveal.fan) : ''), POOL.x, 622);
+    S.reveal.tiles.forEach((t, i) => Tiles.draw(ctx, t, POOL.x + i * 30, 632, 26, 36));
   }
   function handXAt(i, n) {
     return HAND.x + i * HAND.step + (S.hasFresh && i === n - 1 ? HAND.gap : 0);
   }
   function drawHand() {
     const n = S.hand.length;
-    S.hand.forEach((t, i) => Tiles.draw(ctx, t, handXAt(i, n), HAND.y, HAND.w, HAND.h));
+    S.hand.forEach((t, i) => Tiles.draw(ctx, t, handXAt(i, n), HAND.y - (i === hoverIdx && S.phase === 'discarding' && S.turn === mine() ? 10 : 0), HAND.w, HAND.h));
     if (S.phase === 'discarding' && S.turn === mine()) {
       ctx.fillStyle = '#fde68a';
       ctx.font = 'bold 13px ' + SERIF;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText('请点击一张手牌打出（或使用上方操作）', 380, 524);
+      ctx.fillText('点一张手牌打出', 380, 689);
     }
   }
   function drawLock() {
@@ -863,6 +882,17 @@
     b.addEventListener('click', fn);
     container.append(b);
   }
+  function mkChiBtn(container, tile, use, fn) {
+    const b = document.createElement('button');
+    b.className = 'mj-btn mj-chi';
+    b.title = '吃 ' + Tiles.label(tile);
+    const lab = document.createElement('span');
+    lab.textContent = '【吃】';
+    b.append(lab);
+    [use[0], use[1], tile].sort(cmpTile).forEach((t) => b.append(Tiles.el(t, 'mj-chi-tile')));
+    b.addEventListener('click', fn);
+    container.append(b);
+  }
   function renderButtons() {
     const claimBox = $('claim-actions'), selfBox = $('self-actions');
     claimBox.innerHTML = '';
@@ -870,39 +900,29 @@
     const c = S.claim;
     if (!locked() && c && !c.resolved && c.pending && c.pending.includes(mine()) && !c.decisions[mine()]) {
       const o = c.opts[mine()];
-      const elapsed = Math.min(CLAIM_MS, Math.max(0, Date.now() - claimStartedAt));
-      const bar = document.createElement('div');
-      bar.className = 'mj-countdown';
-      const fill = document.createElement('div');
-      fill.className = 'mj-countdown-fill';
-      fill.style.animationDuration = CLAIM_MS + 'ms';
-      fill.style.animationDelay = '-' + elapsed + 'ms';
-      bar.append(fill);
-      claimBox.append(bar);
-      if (o.acts.includes('hu')) mkBtn(claimBox, '胡', () => decide('hu'));
-      if (o.acts.includes('gang')) mkBtn(claimBox, '杠', () => decide('gang'));
-      if (o.acts.includes('peng')) mkBtn(claimBox, '碰', () => decide('peng'));
-      if (o.acts.includes('chi')) o.chis.forEach((u) => mkBtn(claimBox, '吃 ' + Tiles.label(u[0]) + Tiles.label(u[1]), () => decide('chi', u)));
-      mkBtn(claimBox, '过', () => decide('pass'));
+      if (o.acts.includes('hu')) mkBtn(claimBox, '【胡】', () => decide('hu'));
+      if (o.acts.includes('gang')) mkBtn(claimBox, '【杠】', () => decide('gang'));
+      if (o.acts.includes('peng')) mkBtn(claimBox, '【碰】', () => decide('peng'));
+      if (o.acts.includes('chi')) o.chis.forEach((u) => mkChiBtn(claimBox, c.tile, u, () => decide('chi', u)));
+      mkBtn(claimBox, '【过】', () => decide('pass'));
     }
     if (!locked() && S.phase === 'discarding' && S.turn === mine() && !S.claim) {
       const m = mine();
-      if (isWinTiles(S.hand, S.melds[m].length)) mkBtn(selfBox, '自摸', zimo);
+      if (isWinTiles(S.hand, S.melds[m].length)) mkBtn(selfBox, '【自摸】', zimo);
       const seen = new Set();
       S.hand.forEach((t) => {
         const k = t.s + t.v;
         if (!seen.has(k) && countOf(S.hand, t) >= 4) {
           seen.add(k);
-          mkBtn(selfBox, '暗杠 ' + Tiles.label(t), () => selfAction('agang', t));
+          mkBtn(selfBox, '【暗杠】' + Tiles.label(t), () => selfAction('agang', t));
         }
       });
       S.melds[m].forEach((x) => {
         if (x.type === 'peng' && x.tiles && countOf(S.hand, x.tiles[0]) >= 1) {
-          mkBtn(selfBox, '加杠 ' + Tiles.label(x.tiles[0]), () => selfAction('jgang', x.tiles[0]));
+          mkBtn(selfBox, '【加杠】' + Tiles.label(x.tiles[0]), () => selfAction('jgang', x.tiles[0]));
         }
       });
     }
-    $('action-overlay').hidden = !claimBox.children.length && !selfBox.children.length;
     $('start').hidden = !canStart();
     $('start').textContent = S.phase === 'finished' ? '下一局' : '开局发牌';
   }
@@ -920,6 +940,8 @@
       + (S.seats.length ? ' · 庄家' + SEAT_NAME[S.dealer] + '家' + (S.streak ? '（连庄 ' + S.streak + '）' : '') : '')
       + ' · 牌墙剩余 ' + S.wall + ' 张';
     $('msg').textContent = msg;
+    const waits = inGame() && mine() >= 0 ? waitsFor(S.hand, S.melds[mine()].length) : [];
+    $('waits').textContent = waits.length ? '听牌：' + waits.map((t) => Tiles.label(t)).join(' ') : '';
     $('seatinfo').textContent = '入座 ' + roomMembers.length + '/4：' + roomMembers.map((x, i) => SEAT_NAME[i] + ' ' + x.name).join('  ');
     renderButtons();
   }
@@ -955,6 +977,19 @@
     if (CONFIRMED_KINDS.includes(d.kind) && S.seats.length && from === S.seats[0]) apply(d);
   }
 
+  canvas.addEventListener('mousemove', (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (ev.clientX - rect.left) * (canvas.width / rect.width);
+    const y = (ev.clientY - rect.top) * (canvas.height / rect.height);
+    let idx = -1;
+    if (y >= HAND.y - 12 && y <= HAND.y + HAND.h) {
+      for (let i = S.hand.length - 1; i >= 0; i--) {
+        const left = handXAt(i, S.hand.length);
+        if (x >= left && x <= left + HAND.w) { idx = i; break; }
+      }
+    }
+    if (idx !== hoverIdx) { hoverIdx = idx; render(); }
+  });
   canvas.addEventListener('click', (ev) => {
     if (locked()) return;
     const rect = canvas.getBoundingClientRect();
@@ -985,12 +1020,13 @@
   bus.on('open', () => { $('status').textContent = '已连接'; });
   bus.on('close', () => { $('status').textContent = '重连中'; });
   bus.connect().catch(() => { $('status').textContent = '离线'; });
+  if (Tiles.setOnLoad) Tiles.setOnLoad(render);
   render();
 
   // Node 单测导出（浏览器无 module，不受影响）：tests/test_mahjong.js 以 vm + DOM 桩加载。
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-      isWinTiles, scoreWin, claimDecisionOk, optsFor, hostValidate, hostProcess, handle, finishRound, fresh,
+      isWinTiles, waitsFor, scoreWin, claimDecisionOk, optsFor, hostValidate, hostProcess, handle, finishRound, fresh,
       getState: () => S, setState: (s) => { S = s; },
       getDealerHands: () => dealerHands, setDealerHands: (h) => { dealerHands = h; },
       setMe: (id, members) => { meId = id; roomMembers = members || []; },

@@ -323,4 +323,15 @@ check('自摸结算三家各付；庄家胡牌连庄；流局连庄不计分', (
   assert.strictEqual(S.nextStreak, 1);
 });
 
+check('吃牌只能下家：弃牌者+1可吃，+3不可吃', () => {
+  const S = M.fresh(); M.setState(S);
+  const hand = [T('man', 2), T('man', 3), ...rep('pin', 5, 3), ...rep('sou', 6, 3), ...rep('wind', 1, 3), ...rep('dragon', 2, 2)];
+  assert.ok(M.optsFor(1, T('man', 4), 0, hand, 'discard').acts.includes('chi'));
+  assert.ok(!M.optsFor(3, T('man', 4), 0, hand, 'discard').acts.includes('chi'));
+});
+check('听牌提示 waitsFor', () => {
+  const hand = [T('man', 1), T('man', 2), T('man', 3), T('man', 4), T('man', 5), T('man', 6),
+    T('pin', 7), T('pin', 8), T('pin', 9), ...rep('sou', 1, 3), T('dragon', 1)];
+  assert.strictEqual(JSON.stringify(M.waitsFor(hand, 0)), JSON.stringify([T('dragon', 1)]));
+});
 console.log('\n' + passed + ' tests passed');

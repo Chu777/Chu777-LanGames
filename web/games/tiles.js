@@ -1,4 +1,4 @@
-/* 麻将牌面：DOM 渲染（el/back）与 Canvas 绘制（draw）。tile 结构为 {s, v}，s 取 man/pin/sou/wind/dragon。 */
+/* 麻将牌面：开源 SVG 白色款（FluffyStuff/riichi-mahjong-tiles Regular，CC0 公有领域，见 mahjong/tiles/LICENSE.md），DOM 渲染（el/back）与 Canvas 绘制（draw，SVG 未加载完时回退代码绘制）。tile 结构为 {s, v}，s 取 man/pin/sou/wind/dragon。 */
 (function (global) {
   'use strict';
   const NUM = '一二三四五六七八九';
@@ -27,16 +27,46 @@
     return SUIT_COLOR[t.s];
   }
 
+  const SVG_NAME = { man: 'Man', pin: 'Pin', sou: 'Sou' };
+  const HONOR_NAME = { wind: ['Ton', 'Nan', 'Shaa', 'Pei'], dragon: ['Chun', 'Hatsu', 'Haku'] };
+  function svgFile(t) {
+    if (!t) return 'Back.svg';
+    return (HONOR_NAME[t.s] ? HONOR_NAME[t.s][t.v - 1] : SVG_NAME[t.s] + t.v) + '.svg';
+  }
+  const imgCache = {};
+  let onLoadCb = null;
+  function tileImg(t) {
+    const f = svgFile(t);
+    if (!imgCache[f]) {
+      const im = new Image();
+      im.onload = () => { if (onLoadCb) onLoadCb(); };
+      im.src = 'tiles/' + f;
+      imgCache[f] = im;
+    }
+    return imgCache[f];
+  }
+  // 预载全部牌面，加载完成后回调重绘。
+  if (typeof Image !== 'undefined') {
+    ['man', 'pin', 'sou'].forEach((su) => { for (let v = 1; v <= 9; v++) tileImg({ s: su, v }); });
+    for (let v = 1; v <= 4; v++) tileImg({ s: 'wind', v });
+    for (let v = 1; v <= 3; v++) tileImg({ s: 'dragon', v });
+    tileImg(null);
+  }
+
   function el(t, extra) {
-    const d = document.createElement('div');
+    const d = document.createElement('img');
     d.className = 'tile t-' + t.s + (t.s === 'dragon' ? ' d' + t.v : '') + (extra ? ' ' + extra : '');
-    d.textContent = label(t);
+    d.src = 'tiles/' + svgFile(t);
+    d.alt = label(t);
+    d.title = label(t);
     return d;
   }
 
   function back(extra) {
-    const d = document.createElement('div');
+    const d = document.createElement('img');
     d.className = 'tile back' + (extra ? ' ' + extra : '');
+    d.src = 'tiles/Back.svg';
+    d.alt = '牌背';
     return d;
   }
 
@@ -52,6 +82,17 @@
 
   // Canvas 立体麻将牌：厚底边、投影、象牙色渐变面、高光与清晰的主副字。
   function draw(ctx, t, x, y, w, h) {
+    const im = typeof Image !== 'undefined' ? tileImg(t) : null;
+    if (im && im.complete && im.naturalWidth > 0) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetY = 2;
+      ctx.drawImage(im, x, y, w, h);
+      ctx.restore();
+      return;
+    }
+    if (!t) return;
     const r = Math.max(3, w * 0.16);
     const face = h * 0.86;
     ctx.save();
@@ -103,5 +144,5 @@
     }
   }
 
-  global.Tiles = { label, el, back, draw };
+  global.Tiles = { label, el, back, draw, svgFile, setOnLoad: (fn) => { onLoadCb = fn; } };
 })(window);
